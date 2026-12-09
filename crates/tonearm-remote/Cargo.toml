@@ -1,0 +1,34 @@
+[package]
+name = "tonearm-remote"
+description = "Remote-control protocol (PROTOCOL.md): discovery, pairing, encrypted sessions, shared player state, handoff."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["discovery"]
+discovery = ["dep:mdns-sd"]
+
+[dependencies]
+tokio = { version = "1.54", features = ["net", "rt", "sync", "time", "macros"] }
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+snow = "0.10"
+spake2 = "0.4"
+hkdf = "0.12"
+sha2 = "0.10"
+data-encoding = "2.11"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+mdns-sd = { version = "0.22", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1.54", features = ["full", "test-util"] }
+
+[lints]
+workspace = true
