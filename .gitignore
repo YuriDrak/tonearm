@@ -1,0 +1,21 @@
+# Clean-room guard: vendor material lives in ../synfocomp-evidence and must never enter this repo.
+*.apk
+*.apks
+*.xapk
+*.dex
+*.arsc
+*.so
+symfonium_extract/
+evidence/
+**/raw/strings.xml
+schema_tables.txt
+provider_strings.txt
+
+# Build output
+/target/
+**/build/
+.gradle/
+local.properties
+*.iml
+.idea/
+.vscode/
