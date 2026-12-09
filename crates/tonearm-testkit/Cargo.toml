@@ -1,0 +1,17 @@
+[package]
+name = "tonearm-testkit"
+description = "Test fixtures generated at test time: audio files (WAV, FLAC) with tags, temporary libraries."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+lofty = "0.26"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"

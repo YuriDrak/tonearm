@@ -397,3 +397,58 @@ impl Database {
         })
     }
 }
+
+/// Size and modification time recorded for a file-provider track; together
+/// they act as the tag cache key (A01 §3.1: unchanged files are not re-read).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fingerprint {
+    pub size: Option<u64>,
+    pub mtime_ms: Option<TimestampMs>,
+}
+
+impl Database {
+    /// `remote_id → fingerprint` for every track of a provider.
+    pub fn track_fingerprints(
+        &self,
+        provider: ProviderId,
+    ) -> Result<std::collections::HashMap<String, Fingerprint>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT remote_id, size_bytes, mtime_ms FROM track WHERE provider_id = ?1",
+            )?;
+            let rows = s.query_map([provider.0], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Fingerprint {
+                        size: r.get::<_, Option<i64>>(1)?.map(|v| v as u64),
+                        mtime_ms: r.get(2)?,
+                    },
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Deletes tracks by remote ID in one transaction. Returns how many existed.
+    pub fn delete_tracks(&self, provider: ProviderId, remote_ids: &[String]) -> Result<usize> {
+        self.write(|tx| {
+            let mut s =
+                tx.prepare_cached("DELETE FROM track WHERE provider_id = ?1 AND remote_id = ?2")?;
+            let mut n = 0;
+            for rid in remote_ids {
+                n += s.execute(params![provider.0, rid])?;
+            }
+            Ok(n)
+        })
+    }
+
+    /// "Clear tag cache" (A01 §3.1): forgets fingerprints so the next sync re-reads every file.
+    pub fn clear_fingerprints(&self, provider: ProviderId) -> Result<usize> {
+        self.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE track SET mtime_ms = NULL WHERE provider_id = ?1",
+                [provider.0],
+            )?)
+        })
+    }
+}

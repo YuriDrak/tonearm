@@ -11,7 +11,7 @@ Maps every feature in the spec (`docs/symfonium-spec/`) and in `PROTOCOL.md` to 
 
 Feature IDs come from each area's feature index. Areas without one (01, 02, 14, 16) use section-based IDs defined here.
 
-Last updated: 2026-12-09, after slice 1.
+Last updated: 2026-12-09, after slice 2.
 
 ## Summary
 
@@ -19,8 +19,8 @@ Last updated: 2026-12-09, after slice 1.
 |---|---|
 | verified | 0 |
 | done | 7 |
-| partial | 14 |
-| not started | 133 |
+| partial | 17 |
+| not started | 130 |
 
 Done features so far: the remote protocol (R1–R7). Partial features are the storage and query foundations from slice 1.
 
@@ -32,8 +32,8 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 |---|---|---|---|---|
 | A01.1 | Provider model: kinds, flags, order, config, secret reference | 1 | partial | Storage + CRUD + reorder done (`tonearm-library`); secret store and wizard pending |
 | A01.2 | Libraries per provider (music/audiobook, exclude, auto-cache) | 1 | partial | Storage, flags and visibility filtering done |
-| A01.3 | Shared tag-parser options for file providers | 2 | not started | |
-| A01.4 | Local device: folders (SAF) / MediaStore modes | 2, 6 | not started | Linux local folders in slice 2; Android SAF via shim in slice 6 |
+| A01.3 | Shared tag-parser options for file providers | 2 | partial | Done: artist/genre separators, ignore MBIDs, prefer Year tag, ignore explicit, split albums by folder/MBID, exclude folders, min duration, clear tag cache, stable date added. Missing: tag ratings as user ratings, artist tag as display artist, encoding time as date added, album-version split, scrape/thumbnail options |
+| A01.4 | Local device: folders (SAF) / MediaStore modes | 2, 6 | partial | Linux folder mode done (`tonearm-sources::local`): incremental, cancellable, batch-committed, safe on unavailable roots. Android SAF/MediaStore via shim in slice 6; auto sync (inotify) not started |
 | A01.5 | SMB v2/v3 | 7 | not started | |
 | A01.6 | WebDAV | 7 | not started | |
 | A01.7 | Cloud drives (Google Drive, OneDrive, Dropbox, Box, pCloud) | 7 | not started | |
@@ -43,7 +43,7 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 | A01.11 | Plex (web auth, Home, Full sync) | 7 | not started | |
 | A01.12 | Kodi | 7 | not started | |
 | A01.13 | Audiobookshelf | 7 | not started | |
-| A01.14 | Sync engine: full/differential, triggers, checkpointing | 2, 7 | partial | `sync_state` storage, batch upsert, orphan pruning done; engine pending |
+| A01.14 | Sync engine: full/differential, triggers, checkpointing | 2, 7 | partial | Local: differential vs full, resumable batches, removals, pruning, sync state and report. Triggers/scheduling and network providers pending |
 | A01.15 | Provider playlists: import and sync modes | 4, 7 | not started | |
 | A01.16 | Global filter (providers, libraries, playable-only, offline-only) | 1, 8 | partial | Provider, media-kind and favourites filters done; offline/playable filters wait for slice 8 |
 
@@ -52,7 +52,7 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 | ID | Feature | Slice | Status | Notes |
 |---|---|---|---|---|
 | A02.1 | Library surfaces (home, library, album/artist/genre pages, files) | 5, 6 | partial | Queries for album list/detail, artists, genres, artist tracks done; UI pending |
-| A02.2 | Metadata model (multi-artist roles, genres, ReplayGain, format, MBIDs) | 1 | partial | Model and storage done; tag extraction in slice 2 |
+| A02.2 | Metadata model (multi-artist roles, genres, ReplayGain, format, MBIDs) | 1, 2 | partial | Model, storage and tag extraction done (lofty: FLAC, MP3, Ogg Vorbis, Opus, MP4/AAC/ALAC, WAV, AIFF, APE, WavPack, MPC, DSF). Gaps: explicit flag in Vorbis comments, QuickTime `mdta` metadata |
 | A02.3 | Identity and merge rules (album split keys, name keys) | 1 | partial | Per-provider merge done; cross-provider duplicate handling open (UNKNOWNS SRC-14) |
 | A02.4 | Database and caches | 1 | partial | Schema v1 + migrations done; cache tables in later slices |
 | A02.5 | Search | 1 | partial | FTS5 prefix/accent-insensitive search over tracks/albums/artists done; search-page options pending |
@@ -123,7 +123,7 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 | F6.7 | Artist biographies and scraping | 7 | not started |
 | F6.8 | Artist information folder (NFO) | 2 | not started |
 | F6.9 | Artwork enrichment | 7 | not started |
-| F6.10 | Custom tag parser | 2 | not started |
+| F6.10 | Custom tag parser | 2 | partial | Tag mapping incl. roles, ReplayGain/R128, MBIDs, BPM, ISRC; CUE sheets, lyrics files and NFO pending |
 | F6.11 | Custom string templates | 5 | not started |
 | F6.12 | Provider-specific enrichment | 7 | not started |
 
@@ -263,3 +263,14 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 |---|---|---|
 | Phase 3 | 2026-12-09 | `tonearm-remote`: 22 unit + 18 conformance tests, Android cross-build ok |
 | 1 — Core model + database | 2026-12-09 | `tonearm-core` (8 tests), `tonearm-library` (1 unit + 18 integration tests). 20k-track ingest 3.3 s release / 10.3 s debug; search and album page ≈ 5 ms release |
+| 2 — Local source + scanner | 2026-12-09 | `tonearm-testkit` (generated FLAC/WAV, FLAC verified bit-exact with FFmpeg), tag reader in `tonearm-library`, `tonearm-sources::local`; 9 sync tests. Manually checked against FFmpeg-encoded MP3, Opus, Vorbis, AAC, ALAC |
+
+## Known limitations (tracked)
+
+| Area | Limitation | Plan |
+|---|---|---|
+| Tags | Explicit flag is not read from Vorbis comments (FLAC/Ogg): lofty's generic tag API drops unmapped keys such as `ITUNESADVISORY` | Read Vorbis comments through lofty's format-specific API for FLAC/Ogg |
+| Tags | MP4 files tagged in QuickTime `mdta` layout (e.g. FFmpeg `-movflags use_metadata_tags`) show no tags | Low priority; music taggers write iTunes `ilst` atoms, which are read |
+| Local sync | Changing tag options needs a full sync to apply to unchanged files | The settings UI will offer a full sync after such changes (slice 5) |
+| Local sync | Identity is the absolute path; moving the library folder re-adds tracks and loses user data | Path-independent identity (content hash or relative path per root) before the Android slice |
+| Library | Ingest repeats album/artist lookups per track (≈160 µs/track release) | Batch-level cache when 100k-track budgets are measured |

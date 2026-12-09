@@ -19,6 +19,7 @@ mod providers;
 mod search;
 mod settings;
 mod sql;
+pub mod tags;
 mod tracks;
 mod user;
 
@@ -26,4 +27,4 @@ pub use browse::AlbumDetail;
 pub use db::Database;
 pub use error::{LibraryError, Result};
 pub use search::SearchResults;
-pub use tracks::{SyncState, UpsertOutcome};
+pub use tracks::{Fingerprint, SyncState, UpsertOutcome};

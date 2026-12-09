@@ -447,3 +447,50 @@ mod tests {
         assert_eq!(Page::new(0, 50_000).limit, Page::MAX_LIMIT);
     }
 }
+
+/// Which fields must match for tracks to share an album (A01 §3.1 "Split albums by").
+/// Title and album artists always participate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlbumSplit {
+    /// Same title in different folders = different albums.
+    pub folder: bool,
+    /// Different MusicBrainz release IDs = different albums.
+    pub mbid: bool,
+}
+
+impl Default for AlbumSplit {
+    fn default() -> Self {
+        AlbumSplit {
+            folder: false,
+            mbid: true,
+        }
+    }
+}
+
+/// Tag interpretation options for file providers (A01 §3.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TagOptions {
+    /// Separators splitting artist / album-artist values (multi-value tags are always split).
+    pub artist_separators: Vec<String>,
+    pub genre_separators: Vec<String>,
+    pub ignore_mbids: bool,
+    /// Use the raw Year tag instead of the year of a full date tag.
+    pub prefer_year_tag: bool,
+    pub ignore_explicit: bool,
+    pub split_albums_by: AlbumSplit,
+}
+
+impl Default for TagOptions {
+    fn default() -> Self {
+        TagOptions {
+            artist_separators: vec![";".into()],
+            genre_separators: vec![";".into(), "/".into()],
+            ignore_mbids: false,
+            prefer_year_tag: false,
+            ignore_explicit: false,
+            split_albums_by: AlbumSplit::default(),
+        }
+    }
+}

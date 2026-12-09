@@ -1,0 +1,320 @@
+//! Test fixtures generated at test time, so no binary media is committed.
+//!
+//! * [`write_wav`] — 16-bit PCM RIFF/WAVE.
+//! * [`write_flac`] — valid FLAC using VERBATIM subframes (lossless, uncompressed,
+//!   but standard-conforming: STREAMINFO, frame header CRC-8, frame CRC-16).
+//! * [`tag_file`] — writes tags with lofty in the format's native tag type.
+//!
+//! The audio is a quiet sine so later slices can decode and check it.
+
+use lofty::config::WriteOptions;
+use lofty::file::TaggedFileExt;
+use lofty::tag::{ItemKey, ItemValue, Tag, TagExt, TagItem};
+use std::f64::consts::PI;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// Shape of generated audio.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Audio {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub frames: u32,
+    pub freq_hz: f64,
+}
+
+impl Audio {
+    pub fn secs(seconds: f64) -> Self {
+        Audio {
+            sample_rate: 44_100,
+            channels: 2,
+            frames: (44_100.0 * seconds) as u32,
+            freq_hz: 440.0,
+        }
+    }
+
+    /// Interleaved 16-bit samples of a sine at −12 dBFS.
+    pub fn samples(&self) -> Vec<i16> {
+        let amp = 0.25 * f64::from(i16::MAX);
+        let mut v = Vec::with_capacity(self.frames as usize * self.channels as usize);
+        for n in 0..self.frames {
+            let s = (amp
+                * (2.0 * PI * self.freq_hz * f64::from(n) / f64::from(self.sample_rate)).sin())
+                as i16;
+            for _ in 0..self.channels {
+                v.push(s);
+            }
+        }
+        v
+    }
+}
+
+pub fn write_wav(path: &Path, a: &Audio) -> io::Result<()> {
+    let data: Vec<u8> = a.samples().iter().flat_map(|s| s.to_le_bytes()).collect();
+    let block_align = a.channels * 2;
+    let mut f = io::BufWriter::new(File::create(path)?);
+    f.write_all(b"RIFF")?;
+    f.write_all(&(36 + data.len() as u32).to_le_bytes())?;
+    f.write_all(b"WAVEfmt ")?;
+    f.write_all(&16u32.to_le_bytes())?;
+    f.write_all(&1u16.to_le_bytes())?; // PCM
+    f.write_all(&a.channels.to_le_bytes())?;
+    f.write_all(&a.sample_rate.to_le_bytes())?;
+    f.write_all(&(a.sample_rate * u32::from(block_align)).to_le_bytes())?;
+    f.write_all(&block_align.to_le_bytes())?;
+    f.write_all(&16u16.to_le_bytes())?;
+    f.write_all(b"data")?;
+    f.write_all(&(data.len() as u32).to_le_bytes())?;
+    f.write_all(&data)?;
+    f.flush()
+}
+
+fn crc8(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &b in data {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 {
+                (crc << 1) ^ 0x07
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+fn crc16(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &b in data {
+        crc ^= u16::from(b) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x8005
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+/// UTF-8-style coding of the frame number (FLAC format, frame header).
+fn utf8_number(n: u64, out: &mut Vec<u8>) {
+    if n < 0x80 {
+        out.push(n as u8);
+        return;
+    }
+    let len: u32 = match n {
+        0..0x800 => 2,
+        0x800..0x1_0000 => 3,
+        0x1_0000..0x20_0000 => 4,
+        0x20_0000..0x400_0000 => 5,
+        0x400_0000..0x8000_0000 => 6,
+        _ => 7,
+    };
+    let lead_prefix = (0xFF00u16 >> len) as u8; // `len` leading one bits
+    out.push(lead_prefix | (n >> (6 * (len - 1))) as u8);
+    for i in (0..len - 1).rev() {
+        out.push(0x80 | ((n >> (6 * i)) & 0x3F) as u8);
+    }
+}
+
+pub fn write_flac(path: &Path, a: &Audio) -> io::Result<()> {
+    const BLOCK: u32 = 4096;
+    assert!((1..=8).contains(&a.channels) && a.sample_rate < (1 << 20));
+    let samples = a.samples();
+    let mut f = io::BufWriter::new(File::create(path)?);
+    f.write_all(b"fLaC")?;
+    // STREAMINFO, marked last: lofty adds VORBIS_COMMENT when tagging.
+    let mut si = Vec::with_capacity(34);
+    si.extend_from_slice(&(BLOCK as u16).to_be_bytes());
+    si.extend_from_slice(&(BLOCK as u16).to_be_bytes());
+    si.extend_from_slice(&[0, 0, 0, 0, 0, 0]); // min/max frame size unknown
+    let packed: u64 = (u64::from(a.sample_rate) << 44)
+        | (u64::from(a.channels - 1) << 41)
+        | (15u64 << 36) // bits per sample − 1
+        | u64::from(a.frames);
+    si.extend_from_slice(&packed.to_be_bytes());
+    si.extend_from_slice(&[0u8; 16]); // MD5 unknown
+    f.write_all(&[0x80, 0, 0, 34])?;
+    f.write_all(&si)?;
+
+    let ch = usize::from(a.channels);
+    for (i, block) in samples.chunks(BLOCK as usize * ch).enumerate() {
+        let frames = block.len() / ch;
+        let mut frame = vec![0xFF, 0xF8];
+        frame.push(0x70); // block size: 16-bit (n−1) at end of header; sample rate from STREAMINFO
+        frame.push(((a.channels as u8 - 1) << 4) | 0b1000); // independent channels, 16 bits/sample
+        utf8_number(i as u64, &mut frame);
+        frame.extend_from_slice(&((frames - 1) as u16).to_be_bytes());
+        frame.push(crc8(&frame));
+        for c in 0..ch {
+            frame.push(0x02); // VERBATIM subframe, no wasted bits
+            for s in block.iter().skip(c).step_by(ch) {
+                frame.extend_from_slice(&s.to_be_bytes());
+            }
+        }
+        let crc = crc16(&frame);
+        frame.extend_from_slice(&crc.to_be_bytes());
+        f.write_all(&frame)?;
+    }
+    f.flush()
+}
+
+/// Tags to write. Multi-valued fields become repeated items.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Tags {
+    pub title: Option<String>,
+    pub artists: Vec<String>,
+    pub album: Option<String>,
+    pub album_artists: Vec<String>,
+    pub composers: Vec<String>,
+    pub genres: Vec<String>,
+    pub track: Option<u32>,
+    pub disc: Option<u32>,
+    pub year: Option<u32>,
+    pub date: Option<String>,
+    pub compilation: bool,
+    pub explicit: bool,
+    pub bpm: Option<String>,
+    pub isrc: Option<String>,
+    pub comment: Option<String>,
+    pub recording_mbid: Option<String>,
+    pub release_mbid: Option<String>,
+    pub rg_track_gain: Option<String>,
+    pub rg_track_peak: Option<String>,
+    pub rg_album_gain: Option<String>,
+    pub r128_track_gain: Option<String>,
+}
+
+impl Tags {
+    pub fn basic(title: &str, artist: &str, album: &str) -> Self {
+        Tags {
+            title: Some(title.into()),
+            artists: vec![artist.into()],
+            album: Some(album.into()),
+            ..Default::default()
+        }
+    }
+}
+
+fn text(tag: &mut Tag, key: ItemKey, v: &str) {
+    tag.push(TagItem::new(key, ItemValue::Text(v.to_owned())));
+}
+
+/// Writes `tags` into the file's primary tag type (Vorbis comments for FLAC, ID3v2 for WAV).
+pub fn tag_file(path: &Path, tags: &Tags) -> Result<(), Box<dyn std::error::Error>> {
+    let file = lofty::read_from_path(path)?;
+    let mut tag = Tag::new(file.primary_tag_type());
+    let mut t = |k, v: &Option<String>| {
+        if let Some(v) = v {
+            text(&mut tag, k, v);
+        }
+    };
+    t(ItemKey::TrackTitle, &tags.title);
+    t(ItemKey::AlbumTitle, &tags.album);
+    t(ItemKey::RecordingDate, &tags.date);
+    t(ItemKey::Bpm, &tags.bpm);
+    t(ItemKey::Isrc, &tags.isrc);
+    t(ItemKey::Comment, &tags.comment);
+    t(ItemKey::MusicBrainzRecordingId, &tags.recording_mbid);
+    t(ItemKey::MusicBrainzReleaseId, &tags.release_mbid);
+    t(ItemKey::ReplayGainTrackGain, &tags.rg_track_gain);
+    t(ItemKey::ReplayGainTrackPeak, &tags.rg_track_peak);
+    t(ItemKey::ReplayGainAlbumGain, &tags.rg_album_gain);
+    t(ItemKey::R128TrackGain, &tags.r128_track_gain);
+    t(ItemKey::TrackNumber, &tags.track.map(|n| n.to_string()));
+    t(ItemKey::DiscNumber, &tags.disc.map(|n| n.to_string()));
+    t(ItemKey::Year, &tags.year.map(|n| n.to_string()));
+    for (k, vs) in [
+        (ItemKey::TrackArtist, &tags.artists),
+        (ItemKey::AlbumArtist, &tags.album_artists),
+        (ItemKey::Composer, &tags.composers),
+        (ItemKey::Genre, &tags.genres),
+    ] {
+        for v in vs {
+            text(&mut tag, k, v);
+        }
+    }
+    if tags.compilation {
+        text(&mut tag, ItemKey::FlagCompilation, "1");
+    }
+    if tags.explicit {
+        text(&mut tag, ItemKey::ParentalAdvisory, "1");
+    }
+    tag.save_to_path(path, WriteOptions::default())?;
+    Ok(())
+}
+
+/// Sets a file's modification time (to simulate edits deterministically).
+pub fn set_mtime(path: &Path, t: SystemTime) -> io::Result<()> {
+    File::options().write(true).open(path)?.set_modified(t)
+}
+
+/// Bumps the mtime by `secs` seconds.
+pub fn touch_later(path: &Path, secs: u64) -> io::Result<()> {
+    let m = std::fs::metadata(path)?.modified()?;
+    set_mtime(path, m + Duration::from_secs(secs))
+}
+
+/// Writes a tagged FLAC (default) or WAV at `root/rel`, creating directories.
+pub fn track(root: &Path, rel: &str, seconds: f64, tags: &Tags) -> PathBuf {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mkdir");
+    let a = Audio::secs(seconds);
+    if rel.ends_with(".wav") {
+        write_wav(&path, &a).expect("write wav");
+    } else {
+        write_flac(&path, &a).expect("write flac");
+    }
+    if *tags != Tags::default() {
+        tag_file(&path, tags).expect("tag file");
+    }
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lofty::file::AudioFile;
+    use lofty::prelude::Accessor;
+
+    #[test]
+    fn generated_flac_and_wav_parse_with_expected_properties() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.flac", "b.wav"] {
+            let p = track(dir.path(), name, 2.5, &Tags::basic("T", "A", "Al"));
+            let f = lofty::read_from_path(&p).unwrap();
+            let props = f.properties();
+            assert_eq!(props.sample_rate(), Some(44_100), "{name}");
+            assert_eq!(props.channels(), Some(2), "{name}");
+            assert_eq!(props.bit_depth(), Some(16), "{name}");
+            let ms = props.duration().as_millis();
+            assert!((2_490..=2_510).contains(&ms), "{name}: {ms} ms");
+            let tag = f.primary_tag().unwrap();
+            assert_eq!(tag.title().as_deref(), Some("T"));
+        }
+    }
+
+    #[test]
+    fn flac_frame_numbers_use_utf8_coding() {
+        let mut v = Vec::new();
+        utf8_number(5, &mut v);
+        assert_eq!(v, [5]);
+        v.clear();
+        utf8_number(0x80, &mut v);
+        assert_eq!(v, [0xC2, 0x80]);
+        v.clear();
+        utf8_number(0x800, &mut v);
+        assert_eq!(v, [0xE0, 0xA0, 0x80]);
+    }
+
+    #[test]
+    fn crcs_match_known_vectors() {
+        assert_eq!(crc8(b"123456789"), 0xF4); // CRC-8/SMBUS (poly 0x07)
+        assert_eq!(crc16(b"123456789"), 0xFEE8); // CRC-16/UMTS (poly 0x8005, FLAC)
+    }
+}

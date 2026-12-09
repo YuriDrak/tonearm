@@ -1,0 +1,24 @@
+[package]
+name = "tonearm-sources"
+description = "Media sources. Slice 2: local filesystem provider with incremental, cancellable sync."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tonearm-core = { path = "../tonearm-core" }
+tonearm-library = { path = "../tonearm-library" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+walkdir = "2"
+
+[dev-dependencies]
+tonearm-testkit = { path = "../tonearm-testkit" }
+tempfile = "3"
+
+[lints]
+workspace = true
