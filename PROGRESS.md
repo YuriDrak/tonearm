@@ -1,0 +1,265 @@
+# PROGRESS
+
+Maps every feature in the spec (`docs/symfonium-spec/`) and in `PROTOCOL.md` to its delivery slice (ARCHITECTURE.md §16) and status.
+
+**Status values**
+
+- **not started**
+- **partial**: some code and tests exist; the Notes column says what is missing.
+- **done**: implemented with unit/integration tests passing on Linux.
+- **verified**: done, plus checked against real hardware, servers or the relevant UNKNOWNS experiment.
+
+Feature IDs come from each area's feature index. Areas without one (01, 02, 14, 16) use section-based IDs defined here.
+
+Last updated: 2026-12-09, after slice 1.
+
+## Summary
+
+| Status | Count |
+|---|---|
+| verified | 0 |
+| done | 7 |
+| partial | 14 |
+| not started | 133 |
+
+Done features so far: the remote protocol (R1–R7). Partial features are the storage and query foundations from slice 1.
+
+---
+
+## A01 — Media sources (slices 2, 7)
+
+| ID | Feature | Slice | Status | Notes |
+|---|---|---|---|---|
+| A01.1 | Provider model: kinds, flags, order, config, secret reference | 1 | partial | Storage + CRUD + reorder done (`tonearm-library`); secret store and wizard pending |
+| A01.2 | Libraries per provider (music/audiobook, exclude, auto-cache) | 1 | partial | Storage, flags and visibility filtering done |
+| A01.3 | Shared tag-parser options for file providers | 2 | not started | |
+| A01.4 | Local device: folders (SAF) / MediaStore modes | 2, 6 | not started | Linux local folders in slice 2; Android SAF via shim in slice 6 |
+| A01.5 | SMB v2/v3 | 7 | not started | |
+| A01.6 | WebDAV | 7 | not started | |
+| A01.7 | Cloud drives (Google Drive, OneDrive, Dropbox, Box, pCloud) | 7 | not started | |
+| A01.8 | Subsonic / OpenSubsonic / Navidrome | 7 | not started | |
+| A01.9 | Jellyfin (incl. Quick Connect) | 7 | not started | |
+| A01.10 | Emby | 7 | not started | |
+| A01.11 | Plex (web auth, Home, Full sync) | 7 | not started | |
+| A01.12 | Kodi | 7 | not started | |
+| A01.13 | Audiobookshelf | 7 | not started | |
+| A01.14 | Sync engine: full/differential, triggers, checkpointing | 2, 7 | partial | `sync_state` storage, batch upsert, orphan pruning done; engine pending |
+| A01.15 | Provider playlists: import and sync modes | 4, 7 | not started | |
+| A01.16 | Global filter (providers, libraries, playable-only, offline-only) | 1, 8 | partial | Provider, media-kind and favourites filters done; offline/playable filters wait for slice 8 |
+
+## A02 — Library, metadata, search
+
+| ID | Feature | Slice | Status | Notes |
+|---|---|---|---|---|
+| A02.1 | Library surfaces (home, library, album/artist/genre pages, files) | 5, 6 | partial | Queries for album list/detail, artists, genres, artist tracks done; UI pending |
+| A02.2 | Metadata model (multi-artist roles, genres, ReplayGain, format, MBIDs) | 1 | partial | Model and storage done; tag extraction in slice 2 |
+| A02.3 | Identity and merge rules (album split keys, name keys) | 1 | partial | Per-provider merge done; cross-provider duplicate handling open (UNKNOWNS SRC-14) |
+| A02.4 | Database and caches | 1 | partial | Schema v1 + migrations done; cache tables in later slices |
+| A02.5 | Search | 1 | partial | FTS5 prefix/accent-insensitive search over tracks/albums/artists done; search-page options pending |
+| A02.6 | Filters: quick filter, smart filters | 4 | not started | |
+| A02.7 | Sorting (article-aware, per view) | 1 | partial | Sort keys and album/track sorts done; per-view persistence pending |
+| A02.8 | Display modes and list configuration | 5, 6 | not started | |
+| A02.9 | Artwork and online scraping | 7 | not started | |
+
+## A03 — Playback (slice 3)
+
+| ID | Feature | Slice | Status | Notes |
+|---|---|---|---|---|
+| F3.1 | Playback engine and source resolution | 3 | not started | |
+| F3.2 | Queue model, operations, multiple queues | 4 | not started | |
+| F3.3 | Output routing, USB DAC, DSD, bit-perfect | 3 | not started | USB-exclusive and native DSD are post-v1 (ARCHITECTURE §1) |
+| F3.4 | DSP, equalizer, AutoEQ, ReplayGain | 9 | not started | See A16 |
+| F3.5 | Fades, crossfade, smart fades, gapless | 3, 9 | not started | |
+| F3.6 | Speed/pitch, chapters, audiobooks | 3 | not started | |
+| F3.7 | Media session, notification, headset, audio focus | 5, 6 | not started | MPRIS on Linux, Media3 on Android |
+| F3.8 | Renderers and casting | 10 | not started | See A15 |
+| F3.9 | Now Playing UI and sleep timer | 5, 6 | not started | |
+| F3.10 | History, resume, user-data sync | 1, 3 | partial | History events, counters, resume point storage done; threshold logic in slice 3 |
+| F3.11 | Reliability and error recovery | 3 | not started | |
+
+## A04 — Playlists and mixes (slice 4)
+
+| ID | Feature | Slice | Status | Notes |
+|---|---|---|---|---|
+| F4.1 | Playlist model and creation | 4 | not started | |
+| F4.2 | Playlist kinds and sync modes | 4, 7 | not started | |
+| F4.3 | Editing, import, export, provider sync | 4 | not started | |
+| F4.4 | Smart playlists | 4 | not started | |
+| F4.5 | Playlist tags | 4 | not started | |
+| F4.6 | Personal, instant, decade, album, track mixes | 4 | not started | |
+| F4.7 | Radio mixes and Internet radio | 4 | not started | |
+| F4.8 | Weighted shuffle vs standard random | 4 | not started | |
+| F4.9 | Smart Queue | 4 | not started | |
+| F4.10 | Smart Flow | 7 | not started | Needs Plex Sonic Analysis |
+| F4.11 | Provider collections | 7 | not started | |
+
+## A05 — Offline cache (slice 8)
+
+| ID | Feature | Slice | Status |
+|---|---|---|---|
+| F5.1 | Cache types | 8 | not started |
+| F5.2 | Manual offline cache / download | 8 | not started |
+| F5.3 | Automatic offline rules | 8 | not started |
+| F5.4 | Provider-wide automatic offline cache | 8 | not started |
+| F5.5 | Download queue and manager | 8 | not started |
+| F5.6 | Storage location and export | 8 | not started |
+| F5.7 | Download quality and transcoding | 8 | not started |
+| F5.8 | Network policy | 8 | not started |
+| F5.9 | Offline status, filters, automatic offline mode | 8 | not started |
+| F5.10 | Cleanup and eviction | 8 | not started |
+| F5.11 | Image cache | 8 | not started |
+| F5.12 | Interaction with playback and sync | 8 | not started |
+
+## A06 — Lyrics and enrichment
+
+| ID | Feature | Slice | Status |
+|---|---|---|---|
+| F6.1 | Lyrics sources and caching | 7 | not started |
+| F6.2 | Synced lyrics and auto-scroll | 5, 6 | not started |
+| F6.3 | Karaoke, word sync, translations | 5, 6 | not started |
+| F6.4 | Lyrics screen configuration | 5, 6 | not started |
+| F6.5 | Bluetooth lyrics | 12 | not started |
+| F6.6 | Chapters and lyrics-or-chapters mode | 3 | not started |
+| F6.7 | Artist biographies and scraping | 7 | not started |
+| F6.8 | Artist information folder (NFO) | 2 | not started |
+| F6.9 | Artwork enrichment | 7 | not started |
+| F6.10 | Custom tag parser | 2 | not started |
+| F6.11 | Custom string templates | 5 | not started |
+| F6.12 | Provider-specific enrichment | 7 | not started |
+
+## A07 — Interface, themes, widgets
+
+| ID | Feature | Slice | Status |
+|---|---|---|---|
+| F7.1 | App shell and navigation | 5, 6 | not started |
+| F7.2 | Theme, colours, typography | 5, 6 | not started |
+| F7.3 | Application styles and profiles | 5, 6 | not started |
+| F7.4 | Home page configuration | 5, 6 | not started |
+| F7.5 | Library page configuration | 5, 6 | not started |
+| F7.6 | Detail-page configuration | 5, 6 | not started |
+| F7.7 | Media lists and display modes | 5, 6 | not started |
+| F7.8 | Now Playing customisation | 5, 6 | not started |
+| F7.9 | Gestures, drag-and-drop, multi-select | 5, 6 | not started |
+| F7.10 | Home-screen widgets | 12 | not started |
+| F7.11 | App shortcuts | 12 | not started |
+| F7.12 | Advanced display, accessibility, localisation | 5, 6 | not started |
+
+## A08 — Android Auto, Automotive, Wear
+
+| ID | Feature | Slice | Status |
+|---|---|---|---|
+| F8.1 | Media browser service and session | 6 | not started |
+| F8.2 | Android Auto tabs and rows | 12 | not started |
+| F8.3 | Android Auto display styles | 12 | not started |
+| F8.4 | Android Auto search and voice | 12 | not started |
+| F8.5 | Notification and media-button actions | 6 | not started |
+| F8.6 | Android Automotive OS | 12 | not started |
+| F8.7 | Driving restrictions | 12 | not started |
+| F8.8 | Wear OS integration | 12 | not started |
+| F8.9 | Automation control via the API | 12 | not started |
+| F8.10 | Troubleshooting / compatibility options | 12 | not started |
+
+## A09 — User data and integrations
+
+| ID | Feature | Slice | Status | Notes |
+|---|---|---|---|---|
+| F9.1 | Play event capture and thresholds | 1, 3 | partial | Event storage and threshold settings done; capture in the engine pending |
+| F9.2 | Counts, last played, resume points, ratings, favourites | 1 | partial | Storage and update rules done (monotonic last-played, rating range) |
+| F9.3 | Provider user-data sync | 7 | not started | |
+| F9.4 | Provider-side scrobbling | 7 | not started | |
+| F9.5 | Statistics | 7 | not started | |
+| F9.6 | Recently/most played, rediscover | 5 | not started | |
+| F9.7 | External scrobbler compatibility | 5, 6 | not started | |
+| F9.8 | Broadcast API / automation | 12 | not started | Must be opt-in or permission-protected (A11 §7) |
+| F9.9 | User-data migration, import/export | 8 | not started | |
+| F9.10 | Data removal and privacy | 8 | not started | |
+
+## A10 — Settings, profiles, backup
+
+| ID | Feature | Slice | Status | Notes |
+|---|---|---|---|---|
+| F10.1 | Settings shell and tree | 5, 6 | not started | |
+| F10.2 | Settings storage and defaults | 1 | partial | Typed keys with defaults, validation, scope and reset done; more keys per slice |
+| F10.3 | Application styles | 5, 6 | not started | |
+| F10.4 | Application profiles | 8 | not started | |
+| F10.5 | Backup creation | 8 | not started | |
+| F10.6 | Restore | 8 | not started | |
+| F10.7 | Import/export (themes, styles, playlists, EQ, certs) | 8 | not started | |
+| F10.8 | Database and cache maintenance | 8 | not started | `Database::check` exists |
+| F10.9 | Diagnostics and support logs | 8 | not started | |
+| F10.10 | Settings PIN | 8 | not started | |
+| F10.11 | Privacy, analytics, crash reporting | 8 | not started | No telemetry by default |
+| F10.12 | About, changelog, support | 5, 6 | not started | |
+| F10.13 | Generated-file management | 8 | not started | |
+
+## A13 — Permissions and background
+
+| ID | Feature | Slice | Status |
+|---|---|---|---|
+| F13.1 | Declared permissions | 6 | not started |
+| F13.2 | Runtime permission flows | 6 | not started |
+| F13.3 | Foreground services and channels | 6 | not started |
+| F13.4 | Broadcast entry points | 6, 12 | not started |
+| F13.5 | Battery optimisation guidance | 6 | not started |
+| F13.6 | Process death, restore | 3, 6 | not started |
+| F13.7 | Exported surface hardening | 6, 12 | not started |
+
+## A14 — Android TV
+
+| ID | Feature | Slice | Status |
+|---|---|---|---|
+| A14.1 | Leanback launcher, banner, TV manifest | 12 | not started |
+| A14.2 | D-pad focus layout and overscan | 12 | not started |
+| A14.3 | MediaStore-only local provider on TV | 12 | not started |
+
+## A15 — Casting (slice 10)
+
+| ID | Feature | Slice | Status |
+|---|---|---|---|
+| F15.1 | Renderer model and selection | 10 | not started |
+| F15.2 | Chromecast | 10 | not started |
+| F15.3 | UPnP / DLNA | 10 | not started |
+| F15.4 | Sonos | 10 | not started |
+| F15.5 | Remote Media Center (Kodi) | 10 | not started |
+| F15.6 | Media routing and LAN proxy | 10 | not started |
+| F15.7 | Renderer settings | 10 | not started |
+| F15.8 | Session lifecycle | 10 | not started |
+| F15.9 | Processing while casting | 10 | not started |
+
+## A16 — Audio processing (slice 9)
+
+| ID | Feature | Slice | Status |
+|---|---|---|---|
+| A16.1 | Per-output profiles and bypass | 9 | not started |
+| A16.2 | ReplayGain and normalisation | 9 | not started |
+| A16.3 | Preamp, graphic EQ, parametric EQ, AutoEQ import | 9 | not started |
+| A16.4 | Compressor, limiter, expander, gate | 9 | not started |
+| A16.5 | Bass boost, virtualizer, crossfeed, mono, volume boost | 9 | not started |
+| A16.6 | Skip silence | 9 | not started |
+| A16.7 | Transitions: fades, crossfade curves, smart fades | 3, 9 | not started |
+| A16.8 | Output format stage (max rate, fixed format, resampling) | 3 | not started |
+| A16.9 | Speed and pitch | 3 | not started |
+
+## R — Remote control (PROTOCOL.md; new feature, not in the reference app)
+
+| ID | Feature | Slice | Status | Notes |
+|---|---|---|---|---|
+| R1 | Discovery (mDNS advertise/browse, manual entry) | Phase 3 | done | Round-trip test passes on this machine (ignored in CI) |
+| R2 | Identity, code pairing (SPAKE2 + Noise XXpsk3), pinning, revoke | Phase 3 | done | QR pairing specified, not implemented |
+| R3 | Encrypted sessions, versioning, errors, keepalive, limits | Phase 3 | done | |
+| R4 | Shared state: deltas, paging, replicas, clock offset | Phase 3 | done | |
+| R5 | Commands, grants, optimistic concurrency | Phase 3 | done | |
+| R6 | Handoff between players | Phase 3 | done | |
+| R7 | Device list aggregation | Phase 3 | done | Library-level helpers only; device-list UI in slice 11 |
+| R8 | Controller UI in the app | 11 | not started | |
+| R9 | Headless Linux player (`tonearmd`) | 11 | not started | `remote-demo player` is a stand-in without audio |
+| R10 | Android: remote server in the playback service | 11 | not started | |
+
+---
+
+## Slice log
+
+| Slice | Date | Result |
+|---|---|---|
+| Phase 3 | 2026-12-09 | `tonearm-remote`: 22 unit + 18 conformance tests, Android cross-build ok |
+| 1 — Core model + database | 2026-12-09 | `tonearm-core` (8 tests), `tonearm-library` (1 unit + 18 integration tests). 20k-track ingest 3.3 s release / 10.3 s debug; search and album page ≈ 5 ms release |
