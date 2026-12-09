@@ -1,0 +1,158 @@
+//! Browsing: albums, artists, genres and album detail (A02 §2).
+
+use crate::db::Database;
+use crate::error::{LibraryError, Result};
+use crate::sql::{
+    ALBUM_COLS, TRACK_COLS, TRACK_FROM, map_album, map_track, order_sql, track_filter,
+};
+use rusqlite::types::Value;
+use rusqlite::{OptionalExtension, params_from_iter};
+use tonearm_core::model::{Album, AlbumSort, Artist, Genre, LibraryFilter, Page, SortOrder, Track};
+use tonearm_core::{AlbumId, ArtistId, GenreId, ProviderId};
+
+/// An album with its visible tracks in disc/track order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumDetail {
+    pub album: Album,
+    pub tracks: Vec<Track>,
+}
+
+impl Database {
+    /// Albums that have at least one visible track.
+    pub fn albums(
+        &self,
+        filter: &LibraryFilter,
+        sort: AlbumSort,
+        order: SortOrder,
+        page: Page,
+    ) -> Result<Vec<Album>> {
+        let mut params = Vec::new();
+        let wh = track_filter(filter, &mut params);
+        let o = order_sql(order);
+        let by = match sort {
+            AlbumSort::Title => format!("a.sort_key {o}"),
+            AlbumSort::Artist => format!("a.artist_sort {o}, a.year, a.sort_key"),
+            // Albums without a year go last in both directions.
+            AlbumSort::Year => format!("a.year IS NULL, a.year {o}"),
+            AlbumSort::DateAdded => format!("a.date_added {o}"),
+        };
+        params.push(Value::Integer(page.limit.into()));
+        params.push(Value::Integer(page.offset.into()));
+        self.read(|c| {
+            let sql = format!(
+                "SELECT {ALBUM_COLS} FROM album a JOIN track t ON t.album_id = a.id WHERE {wh}
+                 GROUP BY a.id ORDER BY {by}, a.sort_key, a.id LIMIT ? OFFSET ?"
+            );
+            let mut s = c.prepare_cached(&sql)?;
+            Ok(s.query_map(params_from_iter(params), map_album)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn album(&self, id: AlbumId) -> Result<AlbumDetail> {
+        let filter = LibraryFilter::default();
+        self.read_tx(|c| {
+            let mut params = vec![Value::Integer(id.0)];
+            let wh = track_filter(&filter, &mut params);
+            let album = c
+                .query_row(
+                    &format!("SELECT {ALBUM_COLS} FROM album a JOIN track t ON t.album_id = a.id WHERE a.id = ? AND {wh} GROUP BY a.id"),
+                    params_from_iter(params.clone()),
+                    map_album,
+                )
+                .optional()?
+                .ok_or(LibraryError::NotFound { what: "album", id: id.0 })?;
+            let mut s = c.prepare_cached(&format!(
+                "SELECT {TRACK_COLS} FROM {TRACK_FROM} WHERE t.album_id = ? AND {wh}
+                 ORDER BY COALESCE(t.disc_no, 1), t.track_no IS NULL, t.track_no, t.sort_key, t.id"
+            ))?;
+            let tracks = s.query_map(params_from_iter(params), map_track)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(AlbumDetail { album, tracks })
+        })
+    }
+
+    /// Artists credited (role `artist`) on visible tracks, or as album artists.
+    pub fn artists(
+        &self,
+        filter: &LibraryFilter,
+        order: SortOrder,
+        page: Page,
+    ) -> Result<Vec<Artist>> {
+        let mut params = Vec::new();
+        let wh = track_filter(filter, &mut params);
+        let o = order_sql(order);
+        params.push(Value::Integer(page.limit.into()));
+        params.push(Value::Integer(page.offset.into()));
+        self.read(|c| {
+            let sql = format!(
+                "WITH credited AS (
+                    SELECT ta.artist_id, t.id AS track_id, t.album_id FROM track_artist ta
+                      JOIN track t ON t.id = ta.track_id WHERE ta.role = 'artist' AND {wh}
+                    UNION
+                    SELECT aa.artist_id, t.id, t.album_id FROM album_artist aa
+                      JOIN track t ON t.album_id = aa.album_id WHERE {wh})
+                 SELECT ar.id, ar.provider_id, ar.name, COUNT(DISTINCT cr.track_id), COUNT(DISTINCT cr.album_id)
+                 FROM artist ar JOIN credited cr ON cr.artist_id = ar.id
+                 GROUP BY ar.id ORDER BY ar.sort_key {o}, ar.id LIMIT ? OFFSET ?"
+            );
+            // The filter appears twice in the CTE, so its parameters are needed twice.
+            let n = params.len() - 2;
+            let mut all: Vec<Value> = params[..n].to_vec();
+            all.extend_from_slice(&params[..n]);
+            all.extend_from_slice(&params[n..]);
+            let mut s = c.prepare_cached(&sql)?;
+            let rows = s.query_map(params_from_iter(all), |r| {
+                Ok(Artist {
+                    id: ArtistId(r.get(0)?),
+                    provider_id: ProviderId(r.get(1)?),
+                    name: r.get(2)?,
+                    track_count: r.get(3)?,
+                    album_count: r.get(4)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn genres(&self, filter: &LibraryFilter, page: Page) -> Result<Vec<Genre>> {
+        let mut params = Vec::new();
+        let wh = track_filter(filter, &mut params);
+        params.push(Value::Integer(page.limit.into()));
+        params.push(Value::Integer(page.offset.into()));
+        self.read(|c| {
+            let sql = format!(
+                "SELECT g.id, g.provider_id, g.name, COUNT(t.id) FROM genre g
+                 JOIN track_genre tg ON tg.genre_id = g.id JOIN track t ON t.id = tg.track_id
+                 WHERE {wh} GROUP BY g.id ORDER BY g.sort_key, g.id LIMIT ? OFFSET ?"
+            );
+            let mut s = c.prepare_cached(&sql)?;
+            let rows = s.query_map(params_from_iter(params), |r| {
+                Ok(Genre {
+                    id: GenreId(r.get(0)?),
+                    provider_id: ProviderId(r.get(1)?),
+                    name: r.get(2)?,
+                    track_count: r.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Visible tracks credited to an artist (any role), by album then track number.
+    pub fn artist_tracks(&self, artist: ArtistId, page: Page) -> Result<Vec<Track>> {
+        let mut params = vec![Value::Integer(artist.0)];
+        let wh = track_filter(&LibraryFilter::default(), &mut params);
+        params.push(Value::Integer(page.limit.into()));
+        params.push(Value::Integer(page.offset.into()));
+        self.read(|c| {
+            let sql = format!(
+                "SELECT {TRACK_COLS} FROM {TRACK_FROM}
+                 WHERE t.id IN (SELECT track_id FROM track_artist WHERE artist_id = ?) AND {wh}
+                 ORDER BY a.year IS NULL, a.year, a.sort_key, COALESCE(t.disc_no, 1), t.track_no, t.id
+                 LIMIT ? OFFSET ?"
+            );
+            let mut s = c.prepare_cached(&sql)?;
+            Ok(s.query_map(params_from_iter(params), map_track)?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+}

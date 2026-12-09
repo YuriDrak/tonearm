@@ -1,0 +1,29 @@
+//! Library database for tonearm (ARCHITECTURE.md §6).
+//!
+//! * [`Database`] owns one writer connection and a small pool of read-only
+//!   connections over the same SQLite file (WAL mode), so long writes such as a
+//!   sync never block UI reads.
+//! * The schema is created and upgraded by [`migrate`]; versions are tracked in
+//!   SQLite's `user_version`.
+//! * Repository methods are grouped by entity in the submodules and exposed as
+//!   inherent methods of [`Database`].
+//!
+//! All APIs are synchronous. The app layer calls them from a blocking pool,
+//! never from the UI thread or the audio threads.
+
+mod browse;
+mod db;
+mod error;
+pub mod migrate;
+mod providers;
+mod search;
+mod settings;
+mod sql;
+mod tracks;
+mod user;
+
+pub use browse::AlbumDetail;
+pub use db::Database;
+pub use error::{LibraryError, Result};
+pub use search::SearchResults;
+pub use tracks::{SyncState, UpsertOutcome};
