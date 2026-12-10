@@ -1,0 +1,632 @@
+//! Tonearm desktop app. The UI (ui/app.slint) is a thin view: this crate turns
+//! library queries and player state from `tonearm-app` into Slint models, and
+//! UI actions into `PlayerCommand`s. Library work runs on worker threads;
+//! results are applied on the UI thread.
+//!
+//! [`set_inline_mode`] runs all of that synchronously instead, for offscreen
+//! rendering (the `snapshot` example and UI smoke tests), where no event loop runs.
+
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tonearm_app::{AppCore, Playback, PlayerCommand, Repeat};
+use tonearm_core::model::{AlbumSort, LibraryFilter, Page, SortOrder, Track, TrackSort};
+use tonearm_core::{AlbumId, ArtistId};
+
+slint::include_modules!();
+
+/// Formats milliseconds as `m:ss` or `h:mm:ss`.
+fn fmt_ms(ms: u64) -> String {
+    let s = ms / 1000;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    ModelRc::from(Rc::new(VecModel::from(v)))
+}
+
+/// Shared between UI callbacks and worker threads.
+struct State {
+    core: Arc<AppCore>,
+    /// The track list currently shown (index → track for play/enqueue).
+    tracks: Mutex<Vec<Track>>,
+    scanning: AtomicBool,
+}
+
+type Ui = slint::Weak<AppWindow>;
+
+const ALL_TRACKS: &str = "All tracks";
+
+static INLINE: AtomicBool = AtomicBool::new(false);
+
+/// Runs background work inline and skips event-loop plumbing (offscreen rendering).
+pub fn set_inline_mode() {
+    INLINE.store(true, Ordering::SeqCst);
+}
+
+/// Runs `work` on a worker thread, then `apply` with its result on the UI thread.
+fn background<T: Send + 'static>(
+    ui: &Ui,
+    work: impl FnOnce() -> T + Send + 'static,
+    apply: impl FnOnce(AppWindow, T) + Send + 'static,
+) {
+    if INLINE.load(Ordering::SeqCst) {
+        let r = work();
+        if let Some(w) = ui.upgrade() {
+            apply(w, r);
+        }
+        return;
+    }
+    let ui = ui.clone();
+    std::thread::spawn(move || {
+        let r = work();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = ui.upgrade() {
+                apply(w, r);
+            }
+        });
+    });
+}
+
+fn all_pages<T>(mut f: impl FnMut(Page) -> tonearm_library::Result<Vec<T>>) -> Vec<T> {
+    let mut out = Vec::new();
+    loop {
+        let page = Page::new(out.len() as u32, Page::MAX_LIMIT);
+        match f(page) {
+            Ok(v) => {
+                let n = v.len();
+                out.extend(v);
+                if n < Page::MAX_LIMIT as usize {
+                    break;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "library query failed");
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn track_rows(tracks: &[Track], numbered: bool) -> Vec<TrackRow> {
+    tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TrackRow {
+            title: t.title.clone().into(),
+            artist: t.artist_display.clone().into(),
+            album: t.album_title.clone().unwrap_or_default().into(),
+            duration: t.duration_ms.map(fmt_ms).unwrap_or_default().into(),
+            number: if numbered {
+                t.track_no.map(|n| n.to_string()).unwrap_or_default()
+            } else {
+                (i + 1).to_string()
+            }
+            .into(),
+        })
+        .collect()
+}
+
+fn show_tracks(st: &Arc<State>, w: &AppWindow, title: String, tracks: Vec<Track>, numbered: bool) {
+    w.set_tracks(model(track_rows(&tracks, numbered)));
+    w.set_tracks_all(title == ALL_TRACKS);
+    w.set_tracks_title(title.into());
+    *st.tracks.lock().unwrap() = tracks;
+    w.set_page(2);
+}
+
+fn load_albums(st: &Arc<State>, ui: &Ui) {
+    let core = st.core.clone();
+    background(
+        ui,
+        move || {
+            all_pages(|p| {
+                core.library().albums(
+                    &LibraryFilter::default(),
+                    AlbumSort::Artist,
+                    SortOrder::Asc,
+                    p,
+                )
+            })
+        },
+        |w, albums| {
+            let rows = albums
+                .into_iter()
+                .map(|a| AlbumRow {
+                    id: a.id.0 as i32,
+                    title: a.title.into(),
+                    artist: a.artist_display.into(),
+                    detail: format!(
+                        "{}{} tracks",
+                        a.year.map(|y| format!("{y} · ")).unwrap_or_default(),
+                        a.track_count
+                    )
+                    .into(),
+                })
+                .collect();
+            w.set_albums(model(rows));
+        },
+    );
+}
+
+fn load_artists(st: &Arc<State>, ui: &Ui) {
+    let core = st.core.clone();
+    background(
+        ui,
+        move || {
+            all_pages(|p| {
+                core.library()
+                    .artists(&LibraryFilter::default(), SortOrder::Asc, p)
+            })
+        },
+        |w, artists| {
+            let rows = artists
+                .into_iter()
+                .map(|a| ArtistRow {
+                    id: a.id.0 as i32,
+                    name: a.name.into(),
+                    detail: format!("{} albums · {} tracks", a.album_count, a.track_count).into(),
+                })
+                .collect();
+            w.set_artists(model(rows));
+        },
+    );
+}
+
+fn refresh_folders(st: &Arc<State>, w: &AppWindow) {
+    let folders: Vec<SharedString> = st
+        .core
+        .music_folders()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.display().to_string().into())
+        .collect();
+    w.set_folders(model(folders));
+}
+
+fn rescan(st: &Arc<State>, ui: &Ui, full: bool) {
+    if st.scanning.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let core = st.core.clone();
+    let st2 = st.clone();
+    let ui2 = ui.clone();
+    let progress_ui = ui.clone();
+    background(
+        ui,
+        move || {
+            let mut last = std::time::Instant::now();
+            core.scan(full, &Default::default(), &mut |p| {
+                if !INLINE.load(Ordering::SeqCst) && last.elapsed() > Duration::from_millis(200) {
+                    last = std::time::Instant::now();
+                    let text = format!("Scanning… {}/{} files", p.files_processed, p.files_found);
+                    let ui = progress_ui.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = ui.upgrade() {
+                            w.set_status(text.into());
+                        }
+                    });
+                }
+            })
+        },
+        move |w, r| {
+            st2.scanning.store(false, Ordering::SeqCst);
+            match r {
+                Ok(rep) => w.set_status(
+                    format!(
+                        "Scan done: {} files, {} added, {} updated, {} removed{}",
+                        rep.files_found,
+                        rep.added,
+                        rep.updated,
+                        rep.removed,
+                        if rep.failed > 0 {
+                            format!(", {} failed", rep.failed)
+                        } else {
+                            String::new()
+                        }
+                    )
+                    .into(),
+                ),
+                Err(e) => w.set_status(format!("Scan failed: {e}").into()),
+            }
+            load_albums(&st2, &ui2);
+            load_artists(&st2, &ui2);
+        },
+    );
+}
+
+/// Pushes player state (and optionally the queue) into the window.
+fn apply_player(st: &State, w: &AppWindow, with_queue: bool) {
+    let player = st.core.player();
+    let s = player.snapshot();
+    let item = s.current.as_ref().map(|c| &c.item);
+    w.set_np_title(
+        item.map(|i| i.meta.title.clone())
+            .unwrap_or_default()
+            .into(),
+    );
+    w.set_np_artist(
+        item.and_then(|i| i.meta.artist.clone())
+            .unwrap_or_default()
+            .into(),
+    );
+    w.set_playing(matches!(
+        s.playback,
+        Playback::Playing | Playback::Buffering
+    ));
+    let dur = item.and_then(|i| i.meta.duration_ms).unwrap_or(0);
+    w.set_duration_ms(dur as f32);
+    w.set_duration_text(fmt_ms(dur).into());
+    w.set_volume(s.volume as f32);
+    w.set_shuffle(s.shuffle);
+    w.set_repeat(match s.repeat {
+        Repeat::Off => 0,
+        Repeat::All => 1,
+        Repeat::One => 2,
+    });
+    apply_position(st, w);
+    if with_queue {
+        let cur = s.current.as_ref().map(|c| c.index);
+        let rows: Vec<QueueRow> = player
+            .queue_items()
+            .into_iter()
+            .enumerate()
+            .map(|(i, q)| QueueRow {
+                uid: q.uid.into(),
+                title: q.meta.title.into(),
+                artist: q.meta.artist.unwrap_or_default().into(),
+                duration: q.meta.duration_ms.map(fmt_ms).unwrap_or_default().into(),
+                current: Some(i) == cur,
+                unavailable: q.meta.unavailable,
+            })
+            .collect();
+        w.set_queue(model(rows));
+    }
+}
+
+fn apply_position(st: &State, w: &AppWindow) {
+    let pos = st.core.player().position_ms();
+    w.set_position_ms(pos as f32);
+    w.set_position_text(fmt_ms(pos).into());
+}
+
+fn command(st: &State, w: &AppWindow, c: PlayerCommand) {
+    if let Err(e) = st.core.player().command(c) {
+        w.set_status(e.message.into());
+    }
+}
+
+fn wire(st: &Arc<State>, w: &AppWindow) {
+    let ui = w.as_weak();
+
+    // `$st`/`$ui` are passed in so the closure bodies see the per-closure
+    // clones (macro hygiene would otherwise hide them).
+    macro_rules! on {
+        ($st:ident, $ui:ident, $setter:ident, |$w:ident $(, $arg:ident)*| $body:expr) => {{
+            let $st = $st.clone();
+            let $ui = $ui.clone();
+            w.$setter(move |$($arg),*| {
+                let Some($w) = $ui.upgrade() else { return };
+                #[allow(unused_variables)]
+                let $st = &$st;
+                #[allow(clippy::redundant_closure_call)]
+                (|| $body)();
+                if INLINE.load(Ordering::SeqCst) {
+                    apply_player($st, &$w, true);
+                }
+            });
+        }};
+    }
+
+    on!(st, ui, on_show_albums, |w| {
+        w.set_page(0);
+        load_albums(st, &ui);
+    });
+    on!(st, ui, on_show_artists, |w| {
+        w.set_page(1);
+        load_artists(st, &ui);
+    });
+    on!(st, ui, on_show_all_tracks, |w| {
+        let core = st.core.clone();
+        let st2 = st.clone();
+        let _ = w;
+        background(
+            &ui,
+            move || {
+                all_pages(|p| {
+                    core.library().tracks(
+                        &LibraryFilter::default(),
+                        TrackSort::Title,
+                        SortOrder::Asc,
+                        p,
+                    )
+                })
+            },
+            move |w, tracks| show_tracks(&st2, &w, ALL_TRACKS.into(), tracks, false),
+        );
+    });
+    on!(st, ui, on_show_queue, |w| {
+        apply_player(st, &w, true);
+        w.set_page(3);
+    });
+    on!(st, ui, on_show_folders, |w| {
+        refresh_folders(st, &w);
+        w.set_page(4);
+    });
+    on!(st, ui, on_open_album, |w, id| {
+        let core = st.core.clone();
+        let st2 = st.clone();
+        let _ = w;
+        background(
+            &ui,
+            move || core.library().album(AlbumId(i64::from(id))),
+            move |w, r| match r {
+                Ok(d) => {
+                    let title = format!("{} — {}", d.album.title, d.album.artist_display);
+                    show_tracks(&st2, &w, title, d.tracks, true);
+                }
+                Err(e) => w.set_status(e.to_string().into()),
+            },
+        );
+    });
+    on!(st, ui, on_open_artist, |w, id| {
+        let core = st.core.clone();
+        let st2 = st.clone();
+        let name = w
+            .get_artists()
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.name.to_string())
+            .unwrap_or_default();
+        background(
+            &ui,
+            move || all_pages(|p| core.library().artist_tracks(ArtistId(i64::from(id)), p)),
+            move |w, tracks| show_tracks(&st2, &w, name, tracks, false),
+        );
+    });
+    on!(st, ui, on_search, |w, text| {
+        let core = st.core.clone();
+        let st2 = st.clone();
+        let q = text.to_string();
+        let _ = w;
+        background(
+            &ui,
+            move || {
+                core.library()
+                    .search(&q, &LibraryFilter::default(), 200)
+                    .map(|r| (q, r))
+            },
+            move |w, r| match r {
+                Ok((q, res)) => show_tracks(&st2, &w, format!("Search: {q}"), res.tracks, false),
+                Err(e) => w.set_status(e.to_string().into()),
+            },
+        );
+    });
+    on!(st, ui, on_play_track, |w, i| {
+        let tracks = st.tracks.lock().unwrap().clone();
+        if let Err(e) = st.core.play_tracks(&tracks, i as usize) {
+            w.set_status(e.to_string().into());
+        }
+    });
+    on!(st, ui, on_play_all, |w, shuffle| {
+        let tracks = st.tracks.lock().unwrap().clone();
+        if tracks.is_empty() {
+            return;
+        }
+        command(st, &w, PlayerCommand::SetShuffle(false));
+        let start = if shuffle {
+            (tonearm_remote::now_ms() as usize) % tracks.len()
+        } else {
+            0
+        };
+        if let Err(e) = st.core.play_tracks(&tracks, start) {
+            w.set_status(e.to_string().into());
+        }
+        if shuffle {
+            command(st, &w, PlayerCommand::SetShuffle(true));
+        }
+    });
+    on!(st, ui, on_queue_track, |w, i, next| {
+        let t = st.tracks.lock().unwrap().get(i as usize).cloned();
+        if let Some(t) = t
+            && let Err(e) = st.core.enqueue(&[t], next)
+        {
+            w.set_status(e.to_string().into());
+        }
+    });
+    on!(st, ui, on_toggle, |w| command(
+        st,
+        &w,
+        PlayerCommand::Toggle
+    ));
+    on!(st, ui, on_next, |w| command(st, &w, PlayerCommand::Next));
+    on!(st, ui, on_previous, |w| command(
+        st,
+        &w,
+        PlayerCommand::Previous
+    ));
+    on!(st, ui, on_seek, |w, v| command(
+        st,
+        &w,
+        PlayerCommand::Seek {
+            position_ms: Some(v.max(0.0) as u64),
+            delta_ms: None
+        }
+    ));
+    on!(st, ui, on_set_volume, |w, v| command(
+        st,
+        &w,
+        PlayerCommand::SetVolume {
+            volume: Some(f64::from(v)),
+            delta: None
+        }
+    ));
+    on!(st, ui, on_toggle_shuffle, |w| {
+        let on = !st.core.player().snapshot().shuffle;
+        command(st, &w, PlayerCommand::SetShuffle(on));
+    });
+    on!(st, ui, on_cycle_repeat, |w| {
+        let next = match st.core.player().snapshot().repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+        command(st, &w, PlayerCommand::SetRepeat(next));
+    });
+    on!(st, ui, on_queue_jump, |w, uid| command(
+        st,
+        &w,
+        PlayerCommand::Jump { uid: uid.into() }
+    ));
+    on!(st, ui, on_queue_remove, |w, uid| command(
+        st,
+        &w,
+        PlayerCommand::QueueRemove {
+            uids: vec![uid.into()],
+            if_version: None
+        }
+    ));
+    on!(st, ui, on_queue_move, |w, uid, to| {
+        if to >= 0 {
+            command(
+                st,
+                &w,
+                PlayerCommand::QueueMove {
+                    uid: uid.into(),
+                    to: to as usize,
+                    if_version: None,
+                },
+            );
+        }
+    });
+    on!(st, ui, on_queue_clear, |w| command(
+        st,
+        &w,
+        PlayerCommand::QueueClear { if_version: None }
+    ));
+    on!(st, ui, on_add_folder, |w, path| {
+        let path = PathBuf::from(path.trim());
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        match st.core.add_music_folder(&path) {
+            Ok(_) => {
+                refresh_folders(st, &w);
+                rescan(st, &ui, false);
+            }
+            Err(e) => w.set_status(e.to_string().into()),
+        }
+    });
+    on!(st, ui, on_rescan, |w, full| {
+        let _ = w;
+        rescan(st, &ui, full);
+    });
+}
+
+/// Forwards player events to the UI thread (coalesced).
+fn watch_player(st: &Arc<State>, ui: &Ui) {
+    let mut rx = tonearm_remote::backend::PlayerBackend::subscribe(st.core.player().as_ref());
+    let st = st.clone();
+    let ui = ui.clone();
+    let pending = Arc::new(AtomicBool::new(false));
+    let queue_dirty = Arc::new(AtomicBool::new(true));
+    std::thread::Builder::new()
+        .name("tonearm-ui-events".into())
+        .spawn(move || {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match rx.blocking_recv() {
+                    Ok(tonearm_remote::backend::BackendEvent::Queue(_))
+                    | Err(RecvError::Lagged(_)) => {
+                        queue_dirty.store(true, Ordering::SeqCst);
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Closed) => return,
+                }
+                if pending.swap(true, Ordering::SeqCst) {
+                    continue;
+                }
+                let (st, ui, pending, queue_dirty) =
+                    (st.clone(), ui.clone(), pending.clone(), queue_dirty.clone());
+                let _ = slint::invoke_from_event_loop(move || {
+                    pending.store(false, Ordering::SeqCst);
+                    if let Some(w) = ui.upgrade() {
+                        apply_player(&st, &w, queue_dirty.swap(false, Ordering::SeqCst));
+                    }
+                });
+            }
+        })
+        .expect("spawn UI event thread");
+}
+
+/// A running UI: the window plus the timer that keeps the position moving.
+pub struct DesktopUi {
+    pub window: AppWindow,
+    _timer: slint::Timer,
+}
+
+impl std::fmt::Debug for DesktopUi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopUi").finish_non_exhaustive()
+    }
+}
+
+/// Builds the window over `core`: wires callbacks, loads the library and starts
+/// following the player. `notice` is shown in the status line.
+pub fn build(
+    core: Arc<AppCore>,
+    notice: Option<String>,
+) -> Result<DesktopUi, slint::PlatformError> {
+    let st = Arc::new(State {
+        core: core.clone(),
+        tracks: Mutex::new(Vec::new()),
+        scanning: AtomicBool::new(false),
+    });
+    let w = AppWindow::new()?;
+    wire(&st, &w);
+    let ui = w.as_weak();
+    if !INLINE.load(Ordering::SeqCst) {
+        watch_player(&st, &ui);
+    }
+    apply_player(&st, &w, true);
+    if let Some(msg) = notice {
+        w.set_status(msg.into());
+    }
+    if core.music_folders().unwrap_or_default().is_empty() {
+        refresh_folders(&st, &w);
+        w.set_page(4);
+    } else {
+        load_albums(&st, &ui);
+        load_artists(&st, &ui);
+        if !INLINE.load(Ordering::SeqCst) {
+            // Pick up changes made while the app was closed.
+            rescan(&st, &ui, false);
+        }
+    }
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(250),
+        move || {
+            if let Some(w) = ui.upgrade() {
+                if INLINE.load(Ordering::SeqCst) {
+                    apply_player(&st, &w, true);
+                } else {
+                    apply_position(&st, &w);
+                }
+            }
+        },
+    );
+    Ok(DesktopUi {
+        window: w,
+        _timer: timer,
+    })
+}

@@ -212,6 +212,70 @@ impl Output for CaptureOutput {
     }
 }
 
+/// Plays in real time into nothing: for machines without an audio device
+/// (a headless hub, CI) so the engine's timing still behaves like a device.
+#[derive(Debug)]
+pub struct NullOutput {
+    rate: u32,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl NullOutput {
+    pub fn new(rate: u32) -> Self {
+        NullOutput {
+            rate,
+            stop: Arc::default(),
+            thread: None,
+        }
+    }
+}
+
+impl Output for NullOutput {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    fn start(
+        &mut self,
+        mut ring: Consumer<f32>,
+        shared: Arc<OutputShared>,
+    ) -> Result<(), OutputError> {
+        let stop = self.stop.clone();
+        let rate = self.rate;
+        self.thread = Some(
+            std::thread::Builder::new()
+                .name("tonearm-null-out".into())
+                .spawn(move || {
+                    const PERIOD: usize = 1024;
+                    let mut st = FillState::new(rate);
+                    let mut buf = vec![0f32; PERIOD * CHANNELS];
+                    let tick = Duration::from_secs_f64(PERIOD as f64 / f64::from(rate));
+                    let mut next = std::time::Instant::now();
+                    while !stop.load(Ordering::Relaxed) {
+                        next += tick;
+                        fill(&mut buf, &mut ring, &shared, &mut st);
+                        let now = std::time::Instant::now();
+                        if next > now {
+                            std::thread::sleep(next - now);
+                        } else {
+                            next = now;
+                        }
+                    }
+                })
+                .map_err(|e| OutputError::Device(e.to_string()))?,
+        );
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 #[cfg(feature = "cpal-output")]
 pub use self::device::CpalOutput;
 

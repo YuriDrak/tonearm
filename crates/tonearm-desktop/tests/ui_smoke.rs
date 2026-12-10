@@ -1,0 +1,120 @@
+//! UI smoke test: drives the real window offscreen over a fixture library and
+//! checks what each page shows (one test: a process can set the platform once).
+
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Platform, WindowAdapter};
+use slint::{ComponentHandle, Model, PhysicalSize};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tonearm_app::{AppConfig, AppCore, PlayerOptions};
+use tonearm_playback::output::NullOutput;
+use tonearm_testkit::{Tags, track};
+
+struct Offscreen {
+    window: Rc<MinimalSoftwareWindow>,
+    start: Instant,
+}
+
+impl Platform for Offscreen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.window.clone())
+    }
+    fn duration_since_start(&self) -> Duration {
+        self.start.elapsed()
+    }
+}
+
+fn settle() {
+    for _ in 0..4 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+#[test]
+fn browse_play_and_queue() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    window.set_size(PhysicalSize::new(900, 600));
+    slint::platform::set_platform(Box::new(Offscreen {
+        window: window.clone(),
+        start: Instant::now(),
+    }))
+    .unwrap();
+    tonearm_desktop::set_inline_mode();
+
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    for (album, artist, n) in [("A1", "Ar1", 3), ("A2", "Ar2", 2)] {
+        for i in 0..n {
+            let mut tags = Tags::basic(&format!("{album} song {i}"), artist, album);
+            tags.track = Some(i + 1);
+            track(&music, &format!("{album}/{i}.flac"), 2.0, &tags);
+        }
+    }
+    let core = Arc::new(
+        AppCore::open(
+            AppConfig {
+                data_dir: dir.path().join("data"),
+                player: PlayerOptions::default(),
+            },
+            Box::new(NullOutput::new(44_100)),
+        )
+        .unwrap(),
+    );
+
+    // First start without folders: the folders page is shown.
+    let ui = tonearm_desktop::build(core.clone(), None).unwrap();
+    let w = &ui.window;
+    w.show().unwrap();
+    assert_eq!(w.get_page(), 4);
+    w.invoke_add_folder(music.to_string_lossy().as_ref().into());
+    assert_eq!(w.get_folders().row_count(), 1);
+    assert_eq!(w.get_albums().row_count(), 2, "scan ran and albums loaded");
+    assert_eq!(w.get_artists().row_count(), 2);
+
+    w.invoke_show_all_tracks();
+    assert_eq!(w.get_page(), 2);
+    assert!(w.get_tracks_all());
+    assert_eq!(w.get_tracks().row_count(), 5);
+
+    let a1 = w.get_albums().iter().find(|a| a.title == "A1").unwrap();
+    w.invoke_open_album(a1.id);
+    assert!(!w.get_tracks_all());
+    assert_eq!(w.get_tracks().row_count(), 3);
+    assert_eq!(w.get_tracks().row_data(0).unwrap().title, "A1 song 0");
+
+    w.invoke_play_track(1);
+    settle();
+    assert_eq!(w.get_np_title(), "A1 song 1");
+    assert!(w.get_playing());
+    assert_eq!(w.get_queue().row_count(), 3);
+    assert!(w.get_queue().row_data(1).unwrap().current);
+
+    // Play next from another album, then remove it from the queue.
+    w.invoke_search("A2".into());
+    assert_eq!(w.get_tracks().row_count(), 2);
+    w.invoke_queue_track(0, true);
+    settle();
+    let q = w.get_queue();
+    assert_eq!(q.row_count(), 4);
+    assert_eq!(q.row_data(2).unwrap().title, "A2 song 0");
+    w.invoke_queue_remove(q.row_data(2).unwrap().uid);
+    settle();
+    assert_eq!(w.get_queue().row_count(), 3);
+
+    w.invoke_toggle();
+    settle();
+    assert!(!w.get_playing());
+    w.invoke_cycle_repeat();
+    w.invoke_toggle_shuffle();
+    settle();
+    assert_eq!(w.get_repeat(), 1);
+    assert!(w.get_shuffle());
+
+    w.invoke_queue_clear();
+    settle();
+    assert_eq!(w.get_queue().row_count(), 0);
+    assert_eq!(w.get_np_title(), "");
+    core.shutdown();
+}

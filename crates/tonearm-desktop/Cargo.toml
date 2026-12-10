@@ -1,0 +1,42 @@
+[package]
+name = "tonearm-desktop"
+description = "Desktop app (Linux now, Windows in phase 4): Slint UI over tonearm-app (ARCHITECTURE.md §4.3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "tonearm"
+path = "src/main.rs"
+
+[dependencies]
+tonearm-app = { path = "../tonearm-app" }
+tonearm-core = { path = "../tonearm-core" }
+tonearm-library = { path = "../tonearm-library" }
+tonearm-playback = { path = "../tonearm-playback" }
+tonearm-remote = { path = "../tonearm-remote" }
+slint = { version = "1.19", features = ["renderer-software"] }
+tokio = { version = "1.54", features = ["sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tonearm-testkit = { path = "../tonearm-testkit" }
+png = "0.17"
+tempfile = "3"
+
+[build-dependencies]
+slint-build = "1.19"
+
+# Not the workspace lints: Slint's generated code needs `#[allow(unsafe_code)]`,
+# which `forbid` rejects. `deny` still rejects unsafe in our own code.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

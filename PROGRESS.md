@@ -19,9 +19,9 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 
 | # | Check (how it is verified) | Status |
 |---|---|---|
-| D1 | `tonearm-desktop` builds and starts on Linux; adds a music folder, scans it, and browses albums, artists, tracks and search results (manual run + UI-model tests) | not started |
-| D2 | Plays gaplessly with play/pause/seek/next/previous/volume (engine tests done; end-to-end in the app) | partial: engine done (slice 3) |
-| D3 | Queue: add, play next, move, remove, clear, shuffle with restorable order, repeat off/all/one; queue and position survive a restart (app tests) | done in the core (`tonearm-app` tests); UI pending |
+| D1 | `tonearm-desktop` builds and starts on Linux; adds a music folder, scans it, and browses albums, artists, tracks and search results (manual run + UI-model tests) | done: Slint app (`tonearm` binary), offscreen UI smoke test, `snapshot` example renders every page to PNG; started on KDE/Wayland with the default PipeWire device |
+| D2 | Plays gaplessly with play/pause/seek/next/previous/volume (engine tests done; end-to-end in the app) | done: engine + player tests; transport bar in the desktop UI |
+| D3 | Queue: add, play next, move, remove, clear, shuffle with restorable order, repeat off/all/one; queue and position survive a restart (app tests) | done: core tests + queue page in the desktop UI |
 | D4 | Play history and play/skip counts recorded with thresholds (app tests) | done (`tonearm-app` tests) |
 | D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | not started |
 | D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | not started |
