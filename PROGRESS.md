@@ -1,6 +1,7 @@
 # PROGRESS
 
-Maps every feature in the spec (`docs/symfonium-spec/`) and in `PROTOCOL.md` to its delivery slice (ARCHITECTURE.md §16) and status.
+Maps every feature in the functional specification and in `PROTOCOL.md` to its delivery
+slice (ARCHITECTURE.md §16) and status.
 
 **Status values**
 

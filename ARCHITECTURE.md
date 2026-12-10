@@ -1,13 +1,15 @@
 # ARCHITECTURE
 
-Revision 2, 2026-12-10. Revision 1 (2026-12-09) replaced the Linux-only design in `docs/symfonium-spec/12-linux-port.md` (superseded).
+Revision 2, 2026-12-10. Revision 1 (2026-12-09) replaced the earlier Linux-only design (superseded).
 
 **Changes in revision 2** (owner's brief, 2026-12-10): phases re-ordered (§16: Linux desktop first, then Android, Android Auto, Windows); desktop UI is **Slint** instead of GTK4 (§4.3); remote control gains a **hub** role served by an always-on daemon on an Orange Pi 4A (§12, PROTOCOL.md §16).
 
 Inputs:
 
-- the functional spec in `docs/symfonium-spec/` (Areas 01–16) and `UNKNOWNS.md`;
-- decisions taken in Phase 0/1: clean-room boundary, **our own schema**, native UI per platform.
+- the functional specification (Areas 01–16) and its list of unknowns, both maintained
+  outside this repository;
+- decisions taken in Phase 0/1: clean-room boundary, **our own schema**, native UI per
+  platform.
 
 Working codename: **`tonearm`** (crate prefix `tonearm-`). It is a placeholder until the product name is chosen; renaming is a mechanical find-and-replace before the first release.
 
