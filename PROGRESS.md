@@ -11,7 +11,7 @@ Maps every feature in the spec (`docs/symfonium-spec/`) and in `PROTOCOL.md` to 
 
 Feature IDs come from each area's feature index. Areas without one (01, 02, 14, 16) use section-based IDs defined here.
 
-Last updated: 2026-12-10, slice 4 (queue + app facade).
+Last updated: 2026-12-10, end of the phase 1 build-out (slices 3–5, 11, playlists). Phase 1 is code-complete; D6, D7 and D9 wait on checks only the owner can run.
 
 ## Phase 1 — Linux desktop client (definition of done)
 
@@ -27,7 +27,14 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | partial: daemon done (hub, optional `--player`), static aarch64 musl build (3 MB) here and in CI, systemd unit, docs/pi-hub.md. **Needs the owner:** a run on the board |
 | D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | done in code: `RemoteService` (app test: direct + relayed control, moves both ways) and the Devices page (UI test drives pairing, control, play there/here). **Needs the owner:** a run across two machines and the Pi |
 | D8 | Playlists: create, edit, M3U import/export (library tests) | done: schema v3 playlists (entries keep path/title outside the library), M3U/M3U8 parser+writer, import/export/save-queue in the app, Playlists page; library, app and UI tests |
-| D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | partial: all jobs defined (incl. `pi-cross`, D-Bus tests); not run yet (no GitHub remote) |
+| D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | partial: every job passes when run locally (fmt, clippy 0 warnings, all tests incl. D-Bus, 3 Android ABIs, aarch64 musl hub). **Needs the owner:** a GitHub remote to run it |
+
+### Waiting on the owner
+
+1. **D6** Run the hub on the Orange Pi 4A (docs/pi-hub.md): copy the static binary, enable the systemd unit, pair a device.
+2. **D7** Two-machine run: desktop ↔ another desktop or the Pi, directly and through the hub (Devices page).
+3. **D9** Push to a GitHub remote so CI runs.
+4. `sudo apt install libfontconfig-dev` removes the local pkg-config shim (see Blockers).
 
 ## Blockers
 
@@ -288,6 +295,11 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | 1 — Core model + database | 2026-12-09 | `tonearm-core` (8 tests), `tonearm-library` (1 unit + 18 integration tests). 20k-track ingest 3.3 s release / 10.3 s debug; search and album page ≈ 5 ms release |
 | 2 — Local source + scanner | 2026-12-09 | `tonearm-testkit` (generated FLAC/WAV, FLAC verified bit-exact with FFmpeg), tag reader in `tonearm-library`, `tonearm-sources::local`; 9 sync tests. Manually checked against FFmpeg-encoded MP3, Opus, Vorbis, AAC, ALAC |
 
+| 3 — Playback engine | 2026-12-10 | `tonearm-playback`: sample-exact gapless and crossfade (bit-exact capture tests), events released when audio is heard, real-time timing without underruns; checked on PipeWire (13.000 s for 8+8−3 s crossfade) |
+| 4 — Queue + app facade | 2026-12-10 | `tonearm-app`: PlayQueue (shuffle restore, play next, repeat), Player over the engine with skip-on-error and history thresholds, queues saved (schema v2) and restored with position; 7 queue + 6 player tests |
+| 5 — Linux desktop | 2026-12-10 | `tonearm-desktop` (Slint): browse, search, queue, transport; MPRIS (`tonearm-linux`, D-Bus test on a private bus); offscreen UI smoke test and PNG snapshots; started on KDE/Wayland |
+| 11 — Remote + hub | 2026-12-10 | PROTOCOL.md §16 hub; relay with end-to-end Noise; `RemoteService` (pair, hub uplink, direct/relayed control, move playback); Devices page; `tonearmd` with a 3 MB static aarch64 build; protocol, app and UI tests |
+| 4b — Playlists | 2026-12-10 | Schema v3 playlists, M3U/M3U8 import/export, save queue; library, app and UI tests |
 ## Known limitations (tracked)
 
 | Area | Limitation | Plan |
