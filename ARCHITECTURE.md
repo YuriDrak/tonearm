@@ -1,6 +1,8 @@
 # ARCHITECTURE
 
-Revision 1, 2026-12-09. This replaces the Linux-only design in `docs/symfonium-spec/12-linux-port.md` (superseded).
+Revision 2, 2026-12-10. Revision 1 (2026-12-09) replaced the Linux-only design in `docs/symfonium-spec/12-linux-port.md` (superseded).
+
+**Changes in revision 2** (owner's brief, 2026-12-10): phases re-ordered (§16: Linux desktop first, then Android, Android Auto, Windows); desktop UI is **Slint** instead of GTK4 (§4.3); remote control gains a **hub** role served by an always-on daemon on an Orange Pi 4A (§12, PROTOCOL.md §16).
 
 Inputs:
 
@@ -18,7 +20,7 @@ Every decision below is a **design decision** for our application. Statements ab
 **Goals (v1)**
 
 1. A shared Rust core that owns library, providers, sync, playback, DSP, cache, casting and remote control.
-2. Two first-class frontends: **Android** (Jetpack Compose + Media3 shell) and **Linux desktop** (GTK4/libadwaita). Plus a **headless Linux player** (Raspberry Pi class).
+2. First-class frontends: **Linux desktop** (Slint, phase 1), **Android** (Jetpack Compose + Media3 shell, phase 2), **Android Auto** (phase 3) and **Windows desktop** (the same Slint app, phase 4). Plus a **headless daemon** for an Orange Pi 4A / Raspberry Pi class board that acts as remote-control hub and optionally as a player.
 3. Feature parity with the spec, delivered in the vertical slices listed in §16.
 4. Original remote-control protocol between instances (PROTOCOL.md, Phase 3).
 
@@ -27,7 +29,7 @@ Every decision below is a **design decision** for our application. Statements ab
 - USB-exclusive / libusb DAC driver, native DSD output, vendor DAC paths (A03 §4). PCM output only; DSD is decoded to PCM. Revisit after v1.
 - Reading the original app's backups or database.
 - Wear OS standalone app (v1 relies on Media3's session, which Wear shows automatically). Standalone watch app after v1.
-- Windows/macOS. Nothing should preclude them, but they are not built or tested.
+- macOS. Nothing should preclude it, but it is not built or tested. (Windows is phase 4: platform code stays behind traits so it can be added without touching the core.)
 
 ---
 
@@ -86,7 +88,7 @@ flowchart TB
   end
 
   subgraph linuxside[Linux]
-    gtk[GTK4 / libadwaita UI<br/>tonearm-gtk]
+    gtk[Slint desktop UI<br/>tonearm-desktop]
     hl[Headless daemon<br/>tonearmd]
     lshim[Linux shim: MPRIS, Secret Service,<br/>inhibit, XDG paths, PipeWire]
     gtk --> lshim
@@ -151,7 +153,7 @@ tonearm/
 │  ├─ tonearm-app/            AppCore facade: owns runtime + services, command/query/event API
 │  ├─ tonearm-ffi/            UniFFI exports of tonearm-app (cdylib for Android)
 │  ├─ tonearm-linux/          Linux shims: MPRIS, Secret Service, inhibit, XDG paths
-│  ├─ tonearm-gtk/            GTK4/libadwaita desktop app (bin)
+│  ├─ tonearm-desktop/        Slint desktop app for Linux and Windows (bin)
 │  ├─ tonearmd/               headless player daemon (bin)
 │  └─ tonearm-testkit/        fixtures: generated audio, fake providers (wiremock), temp libraries
 ├─ android/                   Gradle project: :app (Compose UI), :shim (service, session), :bindings (generated)
@@ -180,7 +182,7 @@ flowchart BT
   app[tonearm-app] --> library & sources & playback & cache & cast & remote
   ffi[tonearm-ffi] --> app
   linux[tonearm-linux] --> app
-  gtk[tonearm-gtk] --> app
+  gtk[tonearm-desktop] --> app
   gtk --> linux
   d[tonearmd] --> app
   d --> linux
@@ -217,7 +219,7 @@ Rules:
 | Secrets (Linux) | **oo7** (Secret Service + file backend fallback) | Pure Rust, works headless with its file backend | keyring (fine too; oo7 has a better headless story) |
 | MPRIS | **mpris-server** (zbus) | Maintained, async | hand-written zbus |
 | FFI | **UniFFI** 0.33 | Generates Kotlin with async functions and callback interfaces; Mozilla-maintained | hand-written JNI (error-prone), flapigen |
-| Linux UI | **gtk4-rs** 0.11 + **libadwaita** 0.9 | Native GNOME look, adaptive widgets, AT-SPI accessibility, `ListView` with recycling for 100k rows | Slint (weaker desktop a11y), Qt (C++ bridge) |
+| Desktop UI (Linux, Windows) | **Slint** 1.19 | One pure-Rust UI for both desktop platforms, few system dependencies, virtualised `ListView` for 100k rows, light enough for the Pi | GTK4 (second-class on Windows), Tauri (JS layer, WebKitGTK), Qt (C++ bridge) |
 | Errors / logging | **thiserror**, **tracing** (+ `tracing-android` on Android) | Standard; structured, redactable | — |
 | Serialisation | **serde** + serde_json | Settings blobs, profiles, protocol | — |
 
@@ -225,14 +227,14 @@ Licences: all choices above are MIT/Apache/MPL-2.0/BSD, except FFmpeg (LGPL-2.1+
 
 ### 4.3 UI toolkit trade-off (decision record)
 
-Options considered: (a) native per platform: Compose + GTK4; (b) Slint on both; (c) Flutter or Tauri with a Rust core.
+Options considered: (a) native per platform: Compose + GTK4; (b) Slint on the desktop, Compose on Android; (c) Flutter or Tauri with a Rust core.
 
-**Decision: (a), as approved in Phase 0.**
+**Revision 1** chose (a). **Revision 2 (2026-12-10, owner's decision): (b)**, because Windows became a target (phase 4).
 
-- Android is the primary platform of the reference app. Compose gives Material 3, dynamic colour, TalkBack semantics, predictable large-list performance and first-class integration with Media3, Glance widgets and TV focus.
-- GTK4/libadwaita gives the same native quality on Linux: Orca/AT-SPI and adaptive layouts.
-- **Cost:** two UI code bases. **Mitigation:** UIs are thin views over `tonearm-app`, which exposes ready-to-render *view state* (sorted, filtered, paged lists; formatted strings come from templates in the core). Most behaviour is therefore written once.
-- (b) Slint would halve UI work but give a weaker Android result (accessibility, IME, Material look, widgets and Auto still need Kotlin). (c) adds a third runtime and a JS/Dart layer for no gain in the core.
+- **Desktop (Linux + Windows): Slint.** One UI code base in Rust for both desktop platforms; no GTK runtime to ship on Windows. Accessibility goes through AccessKit (AT-SPI on Linux, UIA on Windows); it is less mature than GTK's, so it is tested explicitly with Orca. Used under Slint's royalty-free licence, which requires an attribution (an "About" entry).
+- **Android: Jetpack Compose**, unchanged: Material 3, TalkBack, Media3, Glance widgets, Android Auto.
+- **Cost:** two UI code bases (Slint, Compose). **Mitigation:** UIs are thin views over `tonearm-app`, which exposes ready-to-render *view state* (sorted, filtered, paged lists; formatted strings come from templates in the core). Most behaviour is therefore written once.
+- (c) adds a third runtime and a JS/Dart layer for no gain in the core.
 
 ---
 
@@ -393,7 +395,7 @@ sequenceDiagram
 
 ### 7.5 Linux integration
 
-- `tonearm-gtk` and `tonearmd` both embed `AppCore` in-process (no daemon split, unlike rev. 1). **Rationale:** simpler. Remote control (Phase 3) already provides out-of-process control, so a second IPC layer (D-Bus control API) is not needed.
+- `tonearm-desktop` and `tonearmd` both embed `AppCore` in-process (no daemon split, unlike rev. 1). **Rationale:** simpler. Remote control (Phase 3) already provides out-of-process control, so a second IPC layer (D-Bus control API) is not needed.
 - MPRIS is exported by both via `tonearm-linux` (media keys, GNOME/KDE widgets, scrobblers).
 - Output via cpal's PipeWire backend (fallback: ALSA `default`). An exclusive ALSA `hw:` mode is a post-v1 item.
 - A logind inhibitor lock prevents idle sleep while playing.
@@ -450,12 +452,13 @@ trait Source: Send + Sync {
 
 ---
 
-## 12. Remote control (summary — detailed in PROTOCOL.md, Phase 3)
+## 12. Remote control (summary — detailed in PROTOCOL.md)
 
-- Every instance can run a **player endpoint** (advertised via mDNS) and/or act as a **controller**.
-- Transport: WebSocket over TLS, with keys pinned at pairing time. Pairing is authenticated by a short code (PAKE) or by a QR code holding the peer key.
+- Every instance can run a **player endpoint** (advertised via mDNS) and/or act as a **controller**. Sessions are peer-to-peer, authenticated with Noise and pinned keys (PROTOCOL.md §1–§15).
+- **Hub (revision 2):** an always-on `tonearmd` on the home server (Orange Pi 4A, ARM64, 4 GB) can take the **hub** role (PROTOCOL.md §16). Devices keep one outbound session to the hub; the hub keeps a **registry** of paired devices, their reachability and last-known state, and **relays** sessions between devices that cannot reach each other directly (Android in the background, other subnets, no multicast). The player stays authoritative for its state; the hub caches it so controllers can show every device at once.
+- **Audio never goes through the hub.** A player resolves queue items against its own providers (PROTOCOL.md §8.2) and streams from the source.
 - State model: devices, active player, queue (versioned, with diffs), position (timestamp-anchored), volume, shuffle/repeat. Handoff moves the queue and position between players.
-- On Android the remote server runs inside the playback FGS only while enabled and the app is active or playing. No server is started at boot.
+- On Android the remote endpoint runs inside the playback FGS only while enabled and the app is active or playing; the hub session lets a backgrounded phone stay reachable without listening for inbound connections.
 
 ---
 
@@ -463,7 +466,7 @@ trait Source: Send + Sync {
 
 | Thread | Owner | Work | Priority |
 |---|---|---|---|
-| UI main | Compose / GTK | Rendering, user input; never blocks on core | normal |
+| UI main | Compose / Slint | Rendering, user input; never blocks on core | normal |
 | tokio workers (2 on Android, `min(4, cores)` desktop) | app | Network, sync orchestration, remote/cast servers, timers | normal |
 | tokio blocking pool | app | File I/O, tag parsing, image decode | below normal |
 | DB writer | library | All writes, batched transactions | normal |
@@ -510,7 +513,7 @@ flowchart LR
 
 ### 15.2 Linux
 
-- `cargo build -p tonearm-gtk` needs `libgtk-4-dev` (≥ 4.14) and `libadwaita-1-dev` (≥ 1.5). **Not installed on this machine yet.** On Debian 13: `sudo apt install libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libclang-dev`.
+- `cargo build -p tonearm-desktop` (Slint) needs `libfontconfig-dev`, `libxkbcommon-dev` and the Wayland/X11 client libraries; the audio engine needs `libasound2-dev`. On Debian 13: `sudo apt install libfontconfig-dev libxkbcommon-dev libasound2-dev libwayland-dev libx11-dev libdbus-1-dev`. (This machine lacks `libfontconfig-dev`; a local pkg-config shim pointing at the runtime library is used until it is installed.)
 - Packaging: Flatpak for the desktop app; `.deb` and a static `aarch64` build for `tonearmd` (Raspberry Pi OS).
 
 ### 15.3 CI (GitHub Actions, once a remote exists)
@@ -527,24 +530,28 @@ Instrumented Android tests (emulator) run nightly, not per commit, to keep CI fa
 
 ---
 
-## 16. Delivery slices (Phase 4) mapped to crates
+## 16. Delivery slices mapped to crates and phases
 
-| # | Slice | Crates touched | Exit test |
-|---|---|---|---|
-| 1 | Core model + database | core, library | migrations from empty; CRUD + FTS search tests |
-| 2 | Local source + scanner | library, sources(local) | scan fixture tree; tags → rows; rescan is a no-op |
-| 3 | Playback engine | playback, dsp(min) | decode fixtures; gapless splice sample-exact; null-sink timing |
-| 4 | Queue + playlists | playback, library, app | queue persistence across restart; shuffle restore; M3U import |
-| 5 | Linux UI | gtk, linux | browse + play + MPRIS on a fixture library |
-| 6 | Android shell | ffi, android/ | emulator: play, notification, lock screen, background |
-| 7 | Remaining sources | sources | wiremock contract tests per provider + docker smoke tests |
-| 8 | Offline cache | cache | download/resume/evict tests |
-| 9 | DSP | dsp | null tests, filter responses, RG modes |
-| 10 | Casting | cast | UPnP against a reference renderer (gmrender-resurrect); Cast against a real device (manual) |
-| 11 | Remote control | remote, app | two in-process instances: pair, control, handoff |
-| 12 | Android Auto / Wear / widgets / TV | android/ | DHU + emulator checklists |
+Revision 2 groups the slices into the owner's phases. Within a phase, slices run in the order listed.
 
-`PROGRESS.md` (created in slice 1) maps every spec feature ID to one of these slices and a status.
+| # | Slice | Phase | Crates touched | Exit test |
+|---|---|---|---|---|
+| 1 | Core model + database | 1 | core, library | migrations from empty; CRUD + FTS search tests |
+| 2 | Local source + scanner | 1 | library, sources(local) | scan fixture tree; tags → rows; rescan is a no-op |
+| 3 | Playback engine | 1 | playback | decode fixtures; gapless splice sample-exact; null-sink timing |
+| 4 | Queue + app facade | 1 | app, library | queue persistence across restart; shuffle restore; play-next; repeat; history thresholds |
+| 5 | Linux desktop | 1 | desktop, linux | browse + play + queue + MPRIS on a fixture library |
+| 11 | Remote control + hub | 1 | remote, app, tonearmd | two in-process instances: pair, control, handoff; same through a hub relay |
+| 4b | Playlists | 1 | library, app | M3U import/export; playlist CRUD |
+| 6 | Android shell | 2 | ffi, android/ | emulator: play, notification, lock screen, background |
+| 12 | Android Auto / Wear / widgets / TV | 3 | android/ | DHU + emulator checklists |
+| — | Windows desktop | 4 | desktop, windows shim | same checklist as slice 5 on Windows (SMTC instead of MPRIS) |
+| 7 | Remaining sources | after 1 | sources | wiremock contract tests per provider + docker smoke tests |
+| 8 | Offline cache | after 1 | cache | download/resume/evict tests |
+| 9 | DSP | after 1 | dsp | null tests, filter responses, RG modes |
+| 10 | Casting | after 1 | cast | UPnP against a reference renderer (gmrender-resurrect); Cast against a real device (manual) |
+
+Phase 1's definition of done is the checklist at the top of `PROGRESS.md`.
 
 ---
 

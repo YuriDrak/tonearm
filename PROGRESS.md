@@ -13,6 +13,28 @@ Feature IDs come from each area's feature index. Areas without one (01, 02, 14, 
 
 Last updated: 2026-12-10, slice 3 (playback engine) in progress.
 
+## Phase 1 — Linux desktop client (definition of done)
+
+Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) do not start until every box below is ticked. Slices: ARCHITECTURE.md §16.
+
+| # | Check (how it is verified) | Status |
+|---|---|---|
+| D1 | `tonearm-desktop` builds and starts on Linux; adds a music folder, scans it, and browses albums, artists, tracks and search results (manual run + UI-model tests) | not started |
+| D2 | Plays gaplessly with play/pause/seek/next/previous/volume (engine tests done; end-to-end in the app) | partial: engine done (slice 3) |
+| D3 | Queue: add, play next, move, remove, clear, shuffle with restorable order, repeat off/all/one; queue and position survive a restart (app tests) | not started |
+| D4 | Play history and play/skip counts recorded with thresholds (app tests) | partial: storage done (slice 1) |
+| D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | not started |
+| D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | not started |
+| D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | partial: protocol v1 done |
+| D8 | Playlists: create, edit, M3U import/export (library tests) | not started |
+| D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | partial: no aarch64 job yet |
+
+## Blockers
+
+| Since | Blocker | Workaround |
+|---|---|---|
+| 2026-12-10 | `libfontconfig-dev` is not installed (no sudo in the agent's shell); Slint links fontconfig | Local pkg-config shim in `~/.local/share/tonearm-devshim` (set `PKG_CONFIG_PATH` to its `pkgconfig/`). Owner: `sudo apt install libfontconfig-dev` removes the need |
+
 ## Summary
 
 | Status | Count |
