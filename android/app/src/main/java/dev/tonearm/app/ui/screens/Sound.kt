@@ -97,6 +97,7 @@ import uniffi.tonearm_ffi.SkipSilence
 import uniffi.tonearm_ffi.VirtualizerMode
 import uniffi.tonearm_ffi.dspApplyGraphicPreset
 import uniffi.tonearm_ffi.dspEqCurve
+import uniffi.tonearm_ffi.dspGraphicBands
 import uniffi.tonearm_ffi.dspGraphicPresetName
 import uniffi.tonearm_ffi.dspRanges
 import uniffi.tonearm_ffi.dspSetGraphicLayout
@@ -412,7 +413,7 @@ private fun SoundHub(s: DspState, model: SoundModel, onBack: (() -> Unit)?, onOp
         item { SectionHeader("Adjust") }
         item {
             SettingsGroup {
-                HubRow("Graphic EQ", if (c.graphic.enabled) "${c.graphic.freqs.size} bands" else "Off", TIcons.Tune) { onOpen(SoundPage.Graphic) }
+                HubRow("Graphic EQ", if (c.graphic.enabled) "${c.graphic.gainsDb.size} bands" else "Off", TIcons.Tune) { onOpen(SoundPage.Graphic) }
                 HubRow(
                     "Parametric EQ",
                     if (c.parametric.enabled && c.parametric.filters.isNotEmpty()) "${c.parametric.filters.size} filters" else "Off",
@@ -584,6 +585,8 @@ private fun ImportReportDialog(r: ImportReport, onDismiss: () -> Unit) {
 @Composable
 private fun GraphicEqPage(s: DspState, model: SoundModel, onBack: (() -> Unit)?) {
     val g = s.config.graphic
+    // `freqs` holds only custom layouts; the core knows the standard ones.
+    val bands = remember(g.layout, g.freqs) { runCatching { dspGraphicBands(g) }.getOrDefault(emptyList()) }
     val curve = rememberCurve(s.config)
     val haptics = rememberHaptics()
     val r = model.ranges
@@ -624,7 +627,7 @@ private fun GraphicEqPage(s: DspState, model: SoundModel, onBack: (() -> Unit)?)
                 CurveView(
                     curve,
                     span = r.bandGainDb.max,
-                    handles = g.freqs.zip(g.gainsDb),
+                    handles = bands.zip(g.gainsDb),
                     active = focusBand.takeIf { it >= 0 },
                     onDrag = ::setBand,
                     description = "Equaliser curve. Drag a handle up or down, or use the band sliders below.",
@@ -645,7 +648,7 @@ private fun GraphicEqPage(s: DspState, model: SoundModel, onBack: (() -> Unit)?)
             }
         }
         item { SectionHeader("Band gains") }
-        itemsIndexed(g.freqs, key = { i, f -> "$i-$f" }) { i, f ->
+        itemsIndexed(bands, key = { i, f -> "$i-$f" }) { i, f ->
             ValueSlider(
                 fmtHz(f), g.gainsDb.getOrElse(i) { 0f }, r.bandGainDb, ::fmtDb, { setBand(i, it) },
                 spoken = ::spokenDb,

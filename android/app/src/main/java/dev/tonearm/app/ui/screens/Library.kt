@@ -467,7 +467,7 @@ private fun SortMenu(
 private fun AlbumList(list: List<AlbumItem>, grid: Boolean, cb: LibraryCallbacks) {
     if (grid) {
         LazyVerticalGrid(
-            GridCells.Adaptive(152.dp), Modifier.fillMaxSize(),
+            GridCells.Adaptive(120.dp), Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = Space.sm, end = Space.sm, bottom = Space.miniPlayer + Space.lg),
         ) {
             items(list, key = { it.id }) { a -> AlbumTile(a.id, a.title, a.artist, { cb.openAlbum(a.id) }) }
