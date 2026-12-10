@@ -23,9 +23,13 @@ sudo systemctl enable --now tonearmd
 journalctl -u tonearmd | grep "Pairing code"
 ```
 
-The first start opens a 10-minute pairing window. Later, run
-`tonearmd --pair` (or add `--pair` to the unit and restart) to pair more
-devices. TCP port 47130 must be reachable on the LAN; mDNS (UDP 5353) lets
+The first start opens a 10-minute pairing window. A code pairs **one**
+device; for the next one, open a new window on the running hub:
+
+```bash
+sudo systemctl kill -s USR1 tonearmd          # or: pkill -USR1 tonearmd
+journalctl -u tonearmd | grep "Pairing code" | tail -1
+``` TCP port 47130 must be reachable on the LAN; mDNS (UDP 5353) lets
 devices find the hub automatically.
 
 ## Hub and player
@@ -37,4 +41,17 @@ To also play through the board's audio output, build natively on the board
 sudo apt install build-essential libasound2-dev
 cargo build --release -p tonearmd
 tonearmd --player --music /srv/music
+```
+
+## Without root (user service)
+
+If you cannot use `sudo` on the board, run the hub as your user:
+
+```bash
+mkdir -p ~/.local/bin ~/.config/systemd/user
+cp tonearmd ~/.local/bin/
+# unit: ExecStart=%h/.local/bin/tonearmd, WantedBy=default.target
+systemctl --user enable --now tonearmd
+loginctl enable-linger        # keep it running after logout and start it at boot
+systemctl --user kill -s USR1 tonearmd && journalctl --user -u tonearmd | grep "Pairing code" | tail -1
 ```

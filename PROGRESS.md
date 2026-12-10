@@ -24,14 +24,14 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | D3 | Queue: add, play next, move, remove, clear, shuffle with restorable order, repeat off/all/one; queue and position survive a restart (app tests) | done: core tests + queue page in the desktop UI |
 | D4 | Play history and play/skip counts recorded with thresholds (app tests) | done (`tonearm-app` tests) |
 | D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | done: `tonearm-linux::mpris`, D-Bus integration test on a private bus (CI too); registered live on KDE |
-| D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | partial: daemon done (hub, optional `--player`), static aarch64 musl build (3 MB) here and in CI, systemd unit, docs/pi-hub.md. **Needs the owner:** a run on the board |
-| D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | done in code: `RemoteService` (app test: direct + relayed control, moves both ways) and the Devices page (UI test drives pairing, control, play there/here). **Needs the owner:** a run across two machines and the Pi |
+| D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | done for the hub: static aarch64 build runs on the Orange Pi 4A (Debian 12, 2 GB) as a lingering systemd user service; 1.7 MB RSS; SIGUSR1 opens pairing. Player mode (`--player`, native build on the board) not run yet |
+| D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | done in code (app + UI tests); verified live against the Pi hub with `hub-check`: pairing, registry, relayed control (≈4 ms round trips, session open ≈107 ms). **Needs the owner:** desktop ↔ another machine with real audio |
 | D8 | Playlists: create, edit, M3U import/export (library tests) | done: schema v3 playlists (entries keep path/title outside the library), M3U/M3U8 parser+writer, import/export/save-queue in the app, Playlists page; library, app and UI tests |
 | D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | partial: every job passes when run locally (fmt, clippy 0 warnings, all tests incl. D-Bus, 3 Android ABIs, aarch64 musl hub). **Needs the owner:** a GitHub remote to run it |
 
 ### Waiting on the owner
 
-1. **D6** Run the hub on the Orange Pi 4A (docs/pi-hub.md): copy the static binary, enable the systemd unit, pair a device.
+1. ~~**D6** Run the hub on the Orange Pi~~ done 2026-12-10 (user service, see docs/pi-hub.md). Still open: `--player` on the board.
 2. **D7** Two-machine run: desktop ↔ another desktop or the Pi, directly and through the hub (Devices page).
 3. **D9** Push to a GitHub remote so CI runs.
 4. `sudo apt install libfontconfig-dev` removes the local pkg-config shim (see Blockers).

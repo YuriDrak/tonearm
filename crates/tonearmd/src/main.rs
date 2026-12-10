@@ -6,7 +6,8 @@
 //!   audio output, controllable like any other device.
 //!
 //! On first start, or with `--pair`, a pairing window opens and the code is
-//! printed: enter it on each device ("Pair with hub").
+//! printed: enter it on a device's Devices page. A code pairs one device; send
+//! SIGUSR1 to a running daemon to open a new window.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -167,6 +168,26 @@ async fn serve<B: PlayerBackend>(
         None
     };
 
+    // SIGUSR1 opens a new pairing window on a running daemon:
+    //   systemctl --user kill -s USR1 tonearmd   (or: pkill -USR1 tonearmd)
+    #[cfg(unix)]
+    {
+        let mut usr1 =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+        let shutdown = shutdown_signal();
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => break,
+                _ = usr1.recv() => {
+                    let code = server.open_pairing_window(Duration::from_secs(600));
+                    println!("Pairing code: {code}  (valid 10 minutes; enter it on each device)");
+                    tracing::info!("pairing window opened");
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
     shutdown_signal().await;
     tracing::info!("shutting down");
     server.shutdown().await;
