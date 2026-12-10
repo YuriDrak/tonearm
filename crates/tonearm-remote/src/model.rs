@@ -261,6 +261,10 @@ pub enum DeviceKind {
 pub enum Role {
     Player,
     Controller,
+    /// Registry and relay for other instances (PROTOCOL.md §16).
+    Hub,
+    #[serde(other)]
+    Other,
 }
 
 /// Device description sent in `session.welcome`.

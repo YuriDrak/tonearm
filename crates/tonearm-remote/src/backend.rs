@@ -1,7 +1,9 @@
 //! The interface between the protocol server and the app's playback engine.
 
+use crate::id::DeviceId;
 use crate::model::{PlayerState, QueueChanged, QueuePage, StateChanged};
 use crate::request::PlayerCommand;
+use crate::trust::PeerRecord;
 use crate::wire::ErrorBody;
 use serde_json::Value;
 use std::future::Future;
@@ -13,6 +15,28 @@ use tokio::sync::broadcast;
 pub enum BackendEvent {
     State(StateChanged),
     Queue(QueueChanged),
+    /// An event of the backend's own (e.g. `hub.devices_changed`), delivered to
+    /// every authenticated session matching `target`, subscribed or not.
+    Custom {
+        target: EventTarget,
+        t: String,
+        body: Value,
+    },
+}
+
+/// Which sessions receive a [`BackendEvent::Custom`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventTarget {
+    All,
+    Device(DeviceId),
+    Session(u64),
+}
+
+/// The authenticated peer behind a request, and its session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Caller {
+    pub peer: PeerRecord,
+    pub session: u64,
 }
 
 /// What a player must provide to be controllable remotely.
@@ -35,6 +59,23 @@ pub trait PlayerBackend: Send + Sync + 'static {
 
     /// Executes a command. The `Ok` value becomes the response body.
     fn execute(&self, cmd: PlayerCommand) -> impl Future<Output = Result<Value, ErrorBody>> + Send;
+
+    /// A namespaced request (`hub.*`). The default implementation is unsupported.
+    fn extension(
+        &self,
+        _caller: &Caller,
+        t: &str,
+        _body: Value,
+    ) -> impl Future<Output = Result<Value, ErrorBody>> + Send {
+        let t = t.to_owned();
+        async move { Err(ErrorBody::unsupported(&t)) }
+    }
+
+    /// A session finished its handshake.
+    fn session_opened(&self, _caller: &Caller) {}
+
+    /// A session ended.
+    fn session_closed(&self, _caller: &Caller) {}
 
     /// `art.get`. The default implementation is unsupported.
     fn art(

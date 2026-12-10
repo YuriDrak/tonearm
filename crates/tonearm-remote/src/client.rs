@@ -100,22 +100,27 @@ impl Controller {
 
     /// Opens a session to an already paired player at `addr` (`host:port`).
     pub async fn connect(&self, addr: &str) -> Result<Session> {
-        self.open(addr, None).await
+        self.open(&format!("ws://{addr}{WS_PATH}"), Some(addr), None)
+            .await
     }
 
     /// Pairs with a player using the code it displays, then returns the session.
     pub async fn pair(&self, addr: &str, code: &str) -> Result<Session> {
         let code = pairing::normalise_code(code).ok_or(RemoteError::PairingFailed)?;
-        self.open(addr, Some(code)).await
+        self.open(&format!("ws://{addr}{WS_PATH}"), Some(addr), Some(code))
+            .await
     }
 
-    async fn open(&self, addr: &str, code: Option<String>) -> Result<Session> {
-        let (ws, _) = tokio_tungstenite::connect_async_with_config(
-            format!("ws://{addr}{WS_PATH}"),
-            Some(frame::ws_config()),
-            true,
-        )
-        .await?;
+    /// Opens a session to a paired player through any WebSocket URL, such as a
+    /// hub relay (PROTOCOL.md §16.5). The stored address of the peer is kept.
+    pub async fn connect_url(&self, url: &str) -> Result<Session> {
+        self.open(url, None, None).await
+    }
+
+    async fn open(&self, url: &str, addr: Option<&str>, code: Option<String>) -> Result<Session> {
+        let (ws, _) =
+            tokio_tungstenite::connect_async_with_config(url, Some(frame::ws_config()), true)
+                .await?;
         let pairing = code.is_some();
         let mut ws = ws;
         let res = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.prelude(&mut ws, code)).await;
@@ -158,8 +163,10 @@ impl Controller {
             id: server_id.clone(),
             name: welcome.device.name.clone(),
             public_key: key,
+            last_addr: addr
+                .map(str::to_owned)
+                .or_else(|| existing.as_ref().and_then(|p| p.last_addr.clone())),
             grant: existing.map_or(Grant::Control, |p| p.grant),
-            last_addr: Some(addr.to_owned()),
         });
         Ok(Session::spawn(ws, secure, welcome, self.timing))
     }

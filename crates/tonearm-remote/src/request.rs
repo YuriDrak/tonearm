@@ -89,9 +89,17 @@ pub enum SourceAction {
     None,
 }
 
+/// Request types with this prefix are passed to [`crate::backend::PlayerBackend::extension`].
+pub const EXTENSION_PREFIX: &str = "hub.";
+
 /// Every request the server understands.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
+    /// A namespaced request handled by the backend (`hub.*`, PROTOCOL.md §16).
+    Extension {
+        t: String,
+        body: Value,
+    },
     Ping {
         t0: i64,
     },
@@ -384,6 +392,10 @@ impl Request {
                     restore: a.restore,
                 }
             }
+            ext if ext.starts_with(EXTENSION_PREFIX) => Request::Extension {
+                t: ext.to_owned(),
+                body: b,
+            },
             other => return Err(ErrorBody::unsupported(other)),
         })
     }

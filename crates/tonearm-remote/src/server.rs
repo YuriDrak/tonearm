@@ -1,7 +1,7 @@
 //! Player endpoint: accepts controller connections, authenticates them and
 //! serves the backend's state (PROTOCOL.md §4–§10).
 
-use crate::backend::{BackendEvent, PlayerBackend};
+use crate::backend::{BackendEvent, Caller, EventTarget, PlayerBackend};
 use crate::error::{RemoteError, Result};
 use crate::frame::{self, HandshakeKind, Io, Secure};
 use crate::id::{DeviceId, Identity};
@@ -44,6 +44,8 @@ pub struct ServerConfig {
     pub max_sessions: usize,
     /// Close a session after this long without any received frame.
     pub keepalive_timeout: Duration,
+    /// Accept relay connections (hubs only, PROTOCOL.md §16.5).
+    pub relay: Option<Arc<crate::relay::RelayTable>>,
 }
 
 impl ServerConfig {
@@ -56,6 +58,7 @@ impl ServerConfig {
             bind: SocketAddr::from(([0, 0, 0, 0], crate::DEFAULT_PORT)),
             max_sessions: 32,
             keepalive_timeout: Duration::from_secs(45),
+            relay: None,
         }
     }
 }
@@ -141,6 +144,22 @@ impl<B: PlayerBackend> PlayerServer<B> {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Serves one session over a connection this player opened itself, e.g. to
+    /// a hub relay endpoint (`ws://hub/tonearm/v1/relay/…`, PROTOCOL.md §16.5).
+    /// Returns once the WebSocket is open; the session runs in the background.
+    pub async fn serve_outbound(&self, url: &str) -> Result<()> {
+        let (ws, _) =
+            tokio_tungstenite::connect_async_with_config(url, Some(frame::ws_config()), true)
+                .await?;
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            if let Err(e) = serve_ws(inner, ws, None).await {
+                tracing::debug!(error = %e, "relayed session ended");
+            }
+        });
+        Ok(())
     }
 
     pub fn device_id(&self) -> DeviceId {
@@ -239,19 +258,42 @@ impl Drop for PendingGuard<'_> {
 async fn handle_connection<B: PlayerBackend>(inner: Arc<Inner<B>>, tcp: TcpStream) -> Result<()> {
     inner.pending_handshakes.fetch_add(1, Ordering::SeqCst);
     let guard = PendingGuard(&inner.pending_handshakes);
+    let relay_side: Mutex<Option<(String, usize)>> = Mutex::new(None);
     let check_path =
         |req: &HttpRequest, resp: Response| -> std::result::Result<Response, ErrorResponse> {
-            if req.uri().path() == WS_PATH {
-                Ok(resp)
-            } else {
-                let mut r = ErrorResponse::new(Some("not found".into()));
-                *r.status_mut() = StatusCode::NOT_FOUND;
-                Err(r)
+            let path = req.uri().path();
+            if path == WS_PATH {
+                return Ok(resp);
             }
+            if let Some(table) = &inner.cfg.relay
+                && let Some(side) = table.check(path, req.uri().query())
+            {
+                *relay_side.lock().unwrap() = Some(side);
+                return Ok(resp);
+            }
+            let mut r = ErrorResponse::new(Some("not found".into()));
+            *r.status_mut() = StatusCode::NOT_FOUND;
+            Err(r)
         };
-    let mut ws =
+    let ws =
         tokio_tungstenite::accept_hdr_async_with_config(tcp, check_path, Some(frame::ws_config()))
             .await?;
+    let relay = relay_side.lock().unwrap().take();
+    if let (Some((id, side)), Some(table)) = (relay, &inner.cfg.relay) {
+        drop(guard);
+        table.join(&id, side, ws).await;
+        return Ok(());
+    }
+    serve_ws(inner.clone(), ws, Some(guard)).await
+}
+
+/// Runs the server side of a session on an established WebSocket, whichever
+/// side opened it (a relayed connection is opened by the player itself).
+async fn serve_ws<B: PlayerBackend, S: Io>(
+    inner: Arc<Inner<B>>,
+    mut ws: WebSocketStream<S>,
+    guard: Option<PendingGuard<'_>>,
+) -> Result<()> {
     let outcome = tokio::time::timeout(HANDSHAKE_TIMEOUT, prelude(&inner, &mut ws)).await;
     drop(guard);
     let (secure, peer) = match outcome {
@@ -424,7 +466,8 @@ struct SessionCtx<'a, B> {
     inner: &'a Inner<B>,
     id: u64,
     peer: PeerRecord,
-    subscribed: Option<broadcast::Receiver<BackendEvent>>,
+    /// `state.subscribe` is active (state and queue events are forwarded).
+    subscribed: bool,
     min_state_version: u64,
     min_queue_version: u64,
     outbox: Vec<Envelope>,
@@ -450,8 +493,14 @@ async fn run_session<B: PlayerBackend, S: Io>(
             kill: kill_tx,
         },
     );
+    let caller = Caller {
+        peer: peer.clone(),
+        session: id,
+    };
+    inner.backend.session_opened(&caller);
     let result = session_loop(&inner, &mut ws, &mut secure, peer, id, &mut kill_rx).await;
     inner.sessions.lock().unwrap().remove(&id);
+    inner.backend.session_closed(&caller);
     // A session that dies mid-transfer must not leave the source frozen.
     {
         let mut t = inner.transfer.lock().unwrap();
@@ -495,18 +544,21 @@ async fn session_loop<B: PlayerBackend, S: Io>(
         inner,
         id,
         peer,
-        subscribed: None,
+        subscribed: false,
         min_state_version: 0,
         min_queue_version: 0,
         outbox: Vec::new(),
     };
+    // One receiver for the whole session: custom events reach every session;
+    // state and queue events only subscribed ones.
+    let mut events = Some(inner.backend.subscribe());
     let mut deadline = Instant::now() + inner.cfg.keepalive_timeout;
     loop {
         for env in std::mem::take(&mut ctx.outbox) {
             send(ws, secure, &env).await?;
         }
         let event = async {
-            match ctx.subscribed.as_mut() {
+            match events.as_mut() {
                 Some(rx) => Some(rx.recv().await),
                 None => std::future::pending().await,
             }
@@ -530,8 +582,12 @@ async fn session_loop<B: PlayerBackend, S: Io>(
                         send(ws, secure, &env).await?;
                     }
                 }
-                Some(Err(broadcast::error::RecvError::Lagged(_))) => ctx.resync(),
-                Some(Err(broadcast::error::RecvError::Closed)) | None => ctx.subscribed = None,
+                Some(Err(broadcast::error::RecvError::Lagged(_))) => {
+                    if ctx.subscribed {
+                        ctx.resync();
+                    }
+                }
+                Some(Err(broadcast::error::RecvError::Closed)) | None => events = None,
             },
             _ = kill_rx.changed() => {
                 return Ok(kill_rx.borrow().unwrap_or(close::NORMAL));
@@ -566,6 +622,15 @@ fn device_info<B: PlayerBackend>(inner: &Inner<B>) -> DeviceInfo {
 impl<B: PlayerBackend> SessionCtx<'_, B> {
     fn filter_event(&mut self, ev: BackendEvent) -> Option<Envelope> {
         match ev {
+            BackendEvent::Custom { target, t, body } => {
+                let mine = match target {
+                    EventTarget::All => true,
+                    EventTarget::Device(d) => d == self.peer.id,
+                    EventTarget::Session(s) => s == self.id,
+                };
+                mine.then(|| Envelope::event(&t, body))
+            }
+            _ if !self.subscribed => None,
             BackendEvent::State(s) if s.version > self.min_state_version => Some(Envelope::event(
                 "state.changed",
                 serde_json::to_value(s).ok()?,
@@ -651,14 +716,21 @@ async fn handle_request<B: PlayerBackend>(
 ) -> std::result::Result<Value, ErrorBody> {
     let backend = ctx.inner.backend.clone();
     match req {
+        Request::Extension { t, body } => {
+            ctx.require_control()?;
+            let caller = Caller {
+                peer: ctx.peer.clone(),
+                session: ctx.id,
+            };
+            backend.extension(&caller, &t, body).await
+        }
         Request::Ping { t0 } => Ok(json!({"t0": t0, "t1": now_ms()})),
         Request::DeviceInfo => Ok(serde_json::to_value(device_info(ctx.inner)).unwrap_or_default()),
         Request::Subscribe { since } => {
-            let rx = backend.subscribe();
             let state = backend.state();
             ctx.min_state_version = state.version;
             ctx.min_queue_version = state.queue.version;
-            ctx.subscribed = Some(rx);
+            ctx.subscribed = true;
             if since.is_none() {
                 let mut offset = 0;
                 loop {
@@ -682,7 +754,7 @@ async fn handle_request<B: PlayerBackend>(
             }
         }
         Request::Unsubscribe => {
-            ctx.subscribed = None;
+            ctx.subscribed = false;
             Ok(json!({}))
         }
         Request::QueueGet { offset, limit } => {

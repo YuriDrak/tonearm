@@ -1,6 +1,6 @@
 # PROTOCOL — tonearm remote control, version 1
 
-Status: **draft 1**, 2026-12-09. Normative unless marked *(informative)*.
+Status: **draft 1**, 2026-12-09; §16 (hub) added in **draft 2**, 2026-12-10. Normative unless marked *(informative)*.
 Codename `tonearm` (rename with the product). The wire identifiers below use the codename and will change together with it before any public release.
 
 This is an **original protocol**. It is not compatible with, derived from or modelled on any vendor's proprietary remote/connect protocol. It uses only public building blocks: DNS-SD/mDNS, WebSocket (RFC 6455), the Noise Protocol Framework, SPAKE2 and JSON.
@@ -453,6 +453,61 @@ None. This is draft 1.
 
 ## 15. Open points for draft 2 *(informative)*
 
-- An audio **relay** capability, so a target can stream an item it cannot resolve directly from the source. Needed for local files that exist only on the source device.
+- An audio **relay** capability, so a target can stream an item it cannot resolve directly from the source. Needed for local files that exist only on the source device. (§16's relay carries control traffic only.)
 - A browser-based controller. It needs a JS SPAKE2 compatible with `spake2` 0.4 symmetric mode, or a different PAKE for the web.
 - Synchronised multi-room playback. This is out of scope; `start_at_ms` is best effort only.
+
+---
+
+## 16. Hub *(draft 2)*
+
+A **hub** is an always-on instance (typically a small home server) that helps the other instances find and reach each other. It never becomes authoritative for a player's state and never carries audio.
+
+### 16.1 Role and pairing
+
+- A hub announces role `hub` in `session.welcome` (`device.roles`) and capability `hub`. Its mDNS TXT `ro` contains `h`.
+- Devices pair with a hub exactly like with a player (§6). The hub pins each device with grant `control`. Only pinned devices may use §16.2–§16.5.
+
+### 16.2 Registration (uplink)
+
+A device that wants to be reachable through the hub keeps **one** session open to it (its *uplink*) and sends:
+
+`hub.register`, body `{"roles":["player","controller"],"relay":true,"addrs":["192.168.1.20:47130"]}`
+
+- `relay`: the device accepts relayed sessions (§16.5). `addrs`: optional direct addresses (hints, like mDNS).
+- Response `{}`. While the uplink is open the device is **online**. A second `hub.register` from the same device on another session replaces the first; the hub closes the old session with 4009.
+- On disconnect the device reconnects with the backoff of §12.
+
+### 16.3 State cache
+
+A registered player MAY share its state: `hub.state`, body `{"state":PlayerState}` (§8.2). It SHOULD send it on track, playback, volume or mode changes, at most once per second otherwise. The hub keeps the last state per device in memory and MAY drop it when the device goes offline.
+
+### 16.4 Registry
+
+`hub.devices` → `{"devices":[Entry…]}` where Entry is
+
+```json
+{"id":"k3v7q2m4x9tbn6ra","name":"Desk","kind":"desktop","roles":["player","controller"],
+ "online":true,"relay":true,"last_seen_ms":1765290000123,"addrs":["192.168.1.20:47130"],
+ "state":PlayerState|null}
+```
+
+- Only devices pinned at the hub are listed (the hub itself is not).
+- `hub.subscribe` (body `{}`) makes the hub send `hub.devices_changed`, body `{"devices":[Entry…]}`, whenever an entry changes (registration, disconnect, state). Events are coalesced to at most 4 per second.
+
+### 16.5 Relay
+
+A controller that cannot reach a device directly asks the hub to bridge a session:
+
+1. Controller → hub: `hub.relay.open`, body `{"to":"<device id>"}`. The hub checks that the target is online with `relay:true`; otherwise `unavailable`.
+2. The hub creates relay `R` with two random single-use tokens (128 bits, base32). It sends `hub.relay.incoming`, body `{"relay":"R","token":"Tt","from":"<controller id>"}`, on the target's uplink, and answers the controller `{"relay":"R","token":"Tc"}`.
+3. Both open a WebSocket to the hub at `/tonearm/v1/relay/R?t=<token>`. The hub rejects unknown or reused tokens (HTTP 404) and relays that are not joined within **10 s**.
+4. Once both ends are connected, the hub forwards every binary message unchanged in both directions until either side closes; then it closes the other side with the same code.
+5. Over the bridged connection the controller runs the client side of §4–§5 and the target the server side, **end to end**: the hub sees only the plaintext `hello` and Noise ciphertext. The target applies its own pinning rules; `from` is only a hint.
+
+Limits: at most 8 open relays per target and 4 pending relay requests per controller; excess requests get `busy`.
+
+### 16.6 Security considerations *(informative)*
+
+- The hub learns who talks to whom and when, and the state that players choose to share via `hub.state`. It cannot read or alter relayed sessions.
+- A compromised hub can deny service (refuse relays, drop the registry) but cannot impersonate a device: identities are proven end to end.
