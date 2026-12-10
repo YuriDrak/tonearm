@@ -118,3 +118,67 @@ fn subsonic_source_end_to_end() {
     );
     core.shutdown();
 }
+
+#[test]
+fn jellyfin_source_stores_a_token_not_the_password() {
+    use tonearm_testkit::servers::{JellyfinFakeOptions, jellyfin};
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("srv/a.flac");
+    write_audio(&f, &Audio::secs(0.5)).unwrap();
+    let song = FakeSong {
+        id: "it1".into(),
+        title: "JF song".into(),
+        artist: "JF band".into(),
+        album: "JF album".into(),
+        album_id: "a1".into(),
+        track: 1,
+        duration_s: 1,
+        folder: "m".into(),
+        file: f,
+    };
+    let server = jellyfin(vec![song], "ann", "hunter2", JellyfinFakeOptions::default());
+    let core = AppCore::open(
+        AppConfig {
+            data_dir: dir.path().join("data"),
+            player: PlayerOptions::default(),
+        },
+        Box::new(tonearm_playback::output::NullOutput::new(44_100)),
+    )
+    .unwrap();
+    let cfg = serde_json::json!({"base_url": server.base_url, "username": "ann"});
+    let (id, about) = core
+        .add_source(ProviderKind::Jellyfin, "JF", cfg, Some("hunter2"))
+        .unwrap();
+    assert!(about.starts_with("Jellyfin Server"), "{about}");
+    let secrets = std::fs::read_to_string(dir.path().join("data/secrets.json")).unwrap();
+    assert!(secrets.contains("tok-123") && !secrets.contains("hunter2"));
+    let p = core.library().get_provider(id).unwrap();
+    assert_eq!(p.config["user_id"], "user-1");
+    assert_eq!(
+        core.sync_source(id, true, &Default::default(), &mut |_| {})
+            .unwrap()
+            .added,
+        1
+    );
+    let tracks = core
+        .library()
+        .tracks(
+            &LibraryFilter::default(),
+            TrackSort::Title,
+            SortOrder::Asc,
+            Page::new(0, 10),
+        )
+        .unwrap();
+    core.play_tracks(&tracks, 0).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while core.player().snapshot().playback != Playback::Playing {
+        assert!(Instant::now() < end, "did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        core.player().stats().unwrap().frames_out > 0,
+        "audio flowed"
+    );
+    core.shutdown();
+}

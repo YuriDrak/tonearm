@@ -9,6 +9,7 @@
 //! worker thread.
 
 pub mod http;
+pub mod jellyfin;
 pub mod local;
 pub mod subsonic;
 pub mod sync;

@@ -13,6 +13,7 @@ use tonearm_playback::MediaOpener;
 use tonearm_playback::symphonia::core::io::MediaSource;
 use tonearm_sources::CancelFlag;
 use tonearm_sources::http::{Client, RangeReader};
+use tonearm_sources::jellyfin::{self, Flavor, JellyfinConfig, JellyfinError};
 use tonearm_sources::subsonic::{self, SubsonicConfig, SubsonicError};
 use tonearm_sources::sync::{Progress, SyncMode, SyncReport};
 
@@ -102,6 +103,18 @@ impl From<SubsonicError> for SourceError {
     }
 }
 
+impl From<JellyfinError> for SourceError {
+    fn from(e: JellyfinError) -> Self {
+        let kind = match &e {
+            JellyfinError::Auth => SourceErrorKind::Auth,
+            JellyfinError::Http(_) => SourceErrorKind::Unreachable,
+            JellyfinError::Config(_) => SourceErrorKind::Config,
+            _ => SourceErrorKind::Other,
+        };
+        SourceError::new(kind, e.to_string())
+    }
+}
+
 impl From<tonearm_sources::local::LocalError> for SourceError {
     fn from(e: tonearm_sources::local::LocalError) -> Self {
         SourceError::new(SourceErrorKind::Other, e.to_string())
@@ -124,18 +137,32 @@ fn need_secret(secret: Option<&str>) -> Result<&str, SourceError> {
     })
 }
 
-/// Checks a configuration before it is saved. Returns a description of the server.
-pub fn test(
+/// A source ready to save: possibly rewritten config (user id…) and the
+/// secret to store (a token may replace the password).
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pub config: Value,
+    pub secret: Option<String>,
+    /// Description of the server for the UI.
+    pub about: String,
+}
+
+/// Tests a configuration (logging in where the API needs it) before it is saved.
+pub fn prepare(
     kind: ProviderKind,
-    config: &Value,
+    config: Value,
     secret: Option<&str>,
-) -> Result<String, SourceError> {
+) -> Result<Prepared, SourceError> {
     match kind {
-        ProviderKind::Local => Ok("This device".into()),
+        ProviderKind::Local => Ok(Prepared {
+            config,
+            secret: None,
+            about: "This device".into(),
+        }),
         ProviderKind::Subsonic => {
-            let cfg = SubsonicConfig::from_json(config)?;
+            let cfg = SubsonicConfig::from_json(&config)?;
             let info = subsonic::ping(&Client::default(), &cfg, need_secret(secret)?)?;
-            Ok(format!(
+            let about = format!(
                 "{} {} (API {}{})",
                 info.server_type.as_deref().unwrap_or("Subsonic"),
                 info.server_version.as_deref().unwrap_or(""),
@@ -145,10 +172,41 @@ pub fn test(
                 } else {
                     ""
                 }
-            ))
+            );
+            Ok(Prepared {
+                config,
+                secret: secret.map(str::to_owned),
+                about,
+            })
+        }
+        ProviderKind::Jellyfin | ProviderKind::Emby => {
+            let mut cfg = JellyfinConfig::from_json(&config)?;
+            cfg.flavor = if kind == ProviderKind::Emby {
+                Flavor::Emby
+            } else {
+                Flavor::Jellyfin
+            };
+            if cfg.device_id.is_empty() {
+                cfg.device_id = random_id();
+            }
+            let client = Client::default();
+            let info = jellyfin::server_info(&client, &cfg)?;
+            let login = jellyfin::login(&client, &cfg, need_secret(secret)?)?;
+            cfg.user_id = login.user_id;
+            Ok(Prepared {
+                config: serde_json::to_value(&cfg).unwrap_or_default(),
+                secret: Some(login.token),
+                about: format!("{} {} ({})", info.product, info.version, info.name),
+            })
         }
         other => Err(unsupported(other)),
     }
+}
+
+fn random_id() -> String {
+    use rand::Rng;
+    let b: [u8; 12] = rand::thread_rng().r#gen();
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Syncs one provider.
@@ -181,6 +239,14 @@ pub fn sync(
             cancel,
             progress,
         )?),
+        ProviderKind::Jellyfin | ProviderKind::Emby => Ok(jellyfin::sync(
+            db,
+            provider,
+            need_secret(secret)?,
+            mode,
+            cancel,
+            progress,
+        )?),
         other => Err(unsupported(other)),
     }
 }
@@ -191,6 +257,10 @@ pub fn stream_locator(provider: &Provider, secret: Option<&str>, track: &Track) 
         ProviderKind::Subsonic => {
             let cfg = SubsonicConfig::from_json(&provider.config).ok()?;
             Some(subsonic::stream_url(&cfg, secret?, &track.remote_id))
+        }
+        ProviderKind::Jellyfin | ProviderKind::Emby => {
+            let cfg = JellyfinConfig::from_json(&provider.config).ok()?;
+            Some(jellyfin::stream_url(&cfg, secret?, &track.remote_id))
         }
         _ => None,
     }

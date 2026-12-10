@@ -201,7 +201,9 @@ impl AppCore {
         config: serde_json::Value,
         secret: Option<&str>,
     ) -> Result<(ProviderId, String), sources::SourceError> {
-        let about = sources::test(kind, &config, secret)?;
+        let prepared = sources::prepare(kind, config, secret)?;
+        let (config, about) = (prepared.config, prepared.about);
+        let secret = prepared.secret.as_deref();
         let other = |e: tonearm_library::LibraryError| {
             sources::SourceError::new(sources::SourceErrorKind::Other, e.to_string())
         };

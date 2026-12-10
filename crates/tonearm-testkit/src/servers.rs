@@ -316,3 +316,135 @@ pub fn subsonic(
         }
     })
 }
+
+// ---- Jellyfin / Emby -------------------------------------------------------
+
+/// Behaviour switches for the fake Jellyfin/Emby server.
+#[derive(Debug, Clone, Default)]
+pub struct JellyfinFakeOptions {
+    /// Speak Emby: `X-Emby-Authorization` and `/Users/{id}/Items`.
+    pub emby: bool,
+    pub quick_connect: bool,
+}
+
+const JF_TOKEN: &str = "tok-123";
+const JF_USER: &str = "user-1";
+
+fn jf_item(s: &FakeSong) -> Value {
+    json!({
+        "Id": s.id, "Name": s.title, "Type": "Audio", "Album": s.album, "AlbumId": s.album_id,
+        "AlbumArtist": s.artist, "AlbumArtists": [{"Name": s.artist, "Id": "aa"}],
+        "Artists": [s.artist], "ArtistItems": [{"Name": s.artist, "Id": "a1"}],
+        "IndexNumber": s.track, "ParentIndexNumber": 1, "ProductionYear": 2021,
+        "RunTimeTicks": u64::from(s.duration_s) * 10_000_000, "Genres": ["Test"], "Container": "flac",
+        "DateCreated": "2024-01-01T00:00:00.0000000Z", "Path": format!("/music/{}/{}.flac", s.album, s.title),
+        "MediaSources": [{"Size": 1000, "Bitrate": 900_000, "Container": "flac"}],
+        "ProviderIds": {"MusicBrainzTrack": format!("mb-{}", s.id)}
+    })
+}
+
+/// A Jellyfin (or Emby) server over `songs`; views are the songs' folders.
+pub fn jellyfin(
+    songs: Vec<FakeSong>,
+    user: &str,
+    password: &str,
+    opts: JellyfinFakeOptions,
+) -> HttpFake {
+    let (user, password) = (user.to_owned(), password.to_owned());
+    let approved = Arc::new(Mutex::new(false));
+    HttpFake::start(move |method, path, q, h, body| {
+        let auth_header = if opts.emby {
+            "x-emby-authorization"
+        } else {
+            "authorization"
+        };
+        let authed = h
+            .get(auth_header)
+            .is_some_and(|v| v.contains(&format!("Token=\"{JF_TOKEN}\"")))
+            || q.get("api_key").is_some_and(|k| k == JF_TOKEN);
+        let login = json!({"AccessToken": JF_TOKEN, "User": {"Id": JF_USER, "Name": user}, "ServerId": "srv"});
+        match (method, path) {
+            ("GET", "/System/Info/Public") => Reply::Json(
+                200,
+                json!({"ServerName": "Fake", "Version": "10.10.0", "Id": "srv",
+                       "ProductName": if opts.emby { "Emby Server" } else { "Jellyfin Server" }}),
+            ),
+            ("POST", "/Users/AuthenticateByName") => {
+                if h.get(auth_header)
+                    .is_none_or(|v| !v.starts_with("MediaBrowser"))
+                {
+                    return Reply::Json(400, json!({}));
+                }
+                let b: Value = serde_json::from_str(body).unwrap_or_default();
+                if b["Username"] == json!(user) && b["Pw"] == json!(password) {
+                    Reply::Json(200, login)
+                } else {
+                    Reply::Json(401, json!({}))
+                }
+            }
+            ("GET", "/QuickConnect/Enabled") => Reply::Json(200, json!(opts.quick_connect)),
+            ("POST", "/QuickConnect/Initiate") => {
+                Reply::Json(200, json!({"Code": "123456", "Secret": "qc-secret"}))
+            }
+            ("GET", "/QuickConnect/Connect") => {
+                // The user approves on the second poll.
+                let mut a = approved.lock().unwrap();
+                let was = *a;
+                *a = true;
+                Reply::Json(200, json!({"Authenticated": was, "Secret": "qc-secret"}))
+            }
+            ("POST", "/Users/AuthenticateWithQuickConnect") => Reply::Json(200, login),
+            _ if !authed => Reply::Json(401, json!({})),
+            ("GET", p) if p == format!("/Users/{JF_USER}/Views") => {
+                let mut folders: Vec<&str> = songs.iter().map(|s| s.folder.as_str()).collect();
+                folders.sort();
+                folders.dedup();
+                let mut items: Vec<Value> = folders
+                    .iter()
+                    .map(|f| json!({"Id": format!("view-{f}"), "Name": format!("Music {f}"), "CollectionType": "music"}))
+                    .collect();
+                items.push(json!({"Id": "movies", "Name": "Movies", "CollectionType": "movies"}));
+                Reply::Json(
+                    200,
+                    json!({"Items": items, "TotalRecordCount": items.len()}),
+                )
+            }
+            ("GET", p)
+                if p == if opts.emby {
+                    format!("/Users/{JF_USER}/Items")
+                } else {
+                    "/Items".to_owned()
+                } =>
+            {
+                if !opts.emby && q.get("userId").map(String::as_str) != Some(JF_USER) {
+                    return Reply::Json(400, json!({}));
+                }
+                let view = q.get("ParentId").cloned().unwrap_or_default();
+                let start: usize = q
+                    .get("StartIndex")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let limit: usize = q.get("Limit").and_then(|v| v.parse().ok()).unwrap_or(100);
+                let all: Vec<&FakeSong> = songs
+                    .iter()
+                    .filter(|s| format!("view-{}", s.folder) == view)
+                    .collect();
+                let items: Vec<Value> = all
+                    .iter()
+                    .skip(start)
+                    .take(limit)
+                    .map(|s| jf_item(s))
+                    .collect();
+                Reply::Json(200, json!({"Items": items, "TotalRecordCount": all.len()}))
+            }
+            ("GET", p) if p.starts_with("/Audio/") && p.ends_with("/stream") => {
+                let id = &p["/Audio/".len()..p.len() - "/stream".len()];
+                match songs.iter().find(|s| s.id == id) {
+                    Some(s) => Reply::File(s.file.clone()),
+                    None => Reply::Json(404, json!({})),
+                }
+            }
+            _ => Reply::Json(404, json!({})),
+        }
+    })
+}
