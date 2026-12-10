@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Music stored on the phone. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- Cover images stored next to the music (cover.jpg, folder.jpg). -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />

@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +29,14 @@ object ArtCache {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
 
+    /** Bumped when missing covers should be looked up again. */
+    var generation by mutableIntStateOf(0)
+        private set
+
+    fun retryMissing() {
+        generation++
+    }
+
     fun load(path: String?): Bitmap? {
         if (path == null) return null
         cache.get(path)?.let { return it }
@@ -37,7 +47,7 @@ object ArtCache {
 /** A cover, or a placeholder; `path` is fetched off the main thread. */
 @Composable
 fun Cover(key: Any?, size: Dp, fetch: suspend () -> String?) {
-    val bitmap by produceState<ImageBitmap?>(null, key) {
+    val bitmap by produceState<ImageBitmap?>(null, key, ArtCache.generation) {
         value = withContext(Dispatchers.IO) { ArtCache.load(runCatching { fetch() }.getOrNull())?.asImageBitmap() }
     }
     val shape = RoundedCornerShape(6)

@@ -97,7 +97,7 @@ fn local_albums_embedded_folder_and_missing() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .ends_with(".none"))
+            .ends_with(".none2"))
     );
     core.shutdown();
 }

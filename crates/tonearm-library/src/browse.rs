@@ -163,27 +163,30 @@ pub struct AlbumArtInfo {
     pub provider: tonearm_core::ProviderId,
     /// Provider reference (Subsonic coverArt id, Jellyfin item id).
     pub art_ref: Option<String>,
-    /// Path of one of the album's tracks (file providers).
-    pub track_path: Option<String>,
+    /// Paths of the album's files, in album order.
+    pub track_paths: Vec<String>,
 }
 
 impl Database {
     pub fn album_art_info(&self, id: AlbumId) -> Result<AlbumArtInfo> {
         self.read(|c| {
-            Ok(c.query_row(
-                "SELECT a.provider_id, a.art_ref,
-                        (SELECT t.path FROM track t WHERE t.album_id = a.id AND t.path IS NOT NULL
-                         ORDER BY t.disc_no, t.track_no LIMIT 1)
-                 FROM album a WHERE a.id = ?1",
+            let (provider, art_ref) = c.query_row(
+                "SELECT provider_id, art_ref FROM album WHERE id = ?1",
                 [id.0],
-                |r| {
-                    Ok(AlbumArtInfo {
-                        provider: tonearm_core::ProviderId(r.get(0)?),
-                        art_ref: r.get(1)?,
-                        track_path: r.get(2)?,
-                    })
-                },
-            )?)
+                |r| Ok((tonearm_core::ProviderId(r.get(0)?), r.get(1)?)),
+            )?;
+            let mut stmt = c.prepare(
+                "SELECT path FROM track WHERE album_id = ?1 AND path IS NOT NULL
+                 ORDER BY disc_no, track_no, path",
+            )?;
+            let track_paths = stmt
+                .query_map([id.0], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(AlbumArtInfo {
+                provider,
+                art_ref,
+                track_paths,
+            })
         })
     }
 

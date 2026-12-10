@@ -13,8 +13,18 @@ object PhoneMusic {
     val permission: String =
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
 
+    /** Cover images next to the music (`cover.jpg`); Android 13+ grants them separately. */
+    val imagePermission: String? =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else null
+
+    /** Everything asked for when adding the phone's music. */
+    val permissions: Array<String> = listOfNotNull(permission, imagePermission).toTypedArray()
+
     fun granted(context: Context): Boolean =
         context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    fun imagesGranted(context: Context): Boolean =
+        imagePermission == null || context.checkSelfPermission(imagePermission) == PackageManager.PERMISSION_GRANTED
 
     /**
      * Top-level folders (directly under shared storage, e.g. `Music`, `Download`)

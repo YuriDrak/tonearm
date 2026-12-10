@@ -19,6 +19,8 @@ use tonearm_sources::http::Client;
 
 /// Retry missing artwork after this long.
 const MISSING_TTL: Duration = Duration::from_secs(24 * 3600);
+/// Extension of "no artwork" markers (see [`Artwork::missing_marker`]).
+const MISSING_SUFFIX: &str = "none2";
 /// Images larger than this are not decoded (corrupt or hostile files).
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
@@ -30,7 +32,24 @@ pub struct Artwork {
     client: Client,
 }
 
+/// How many of an album's files are opened looking for an embedded cover.
+const EMBEDDED_TRIES: usize = 3;
+
+/// Preferred image names, best first; any image is the last resort.
 const FOLDER_NAMES: &[&str] = &["cover", "folder", "front", "album", "albumart"];
+/// Words marking scans that are not the front cover.
+const NOT_FRONT: &[&str] = &[
+    "back", "cd", "disc", "disk", "inlay", "inside", "tray", "booklet", "matrix", "obi",
+];
+
+fn is_image(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "jpg" | "jpeg" | "png" | "webp"
+        )
+    })
+}
 
 /// The embedded picture of an audio file, front cover first.
 fn embedded(path: &Path) -> Option<Vec<u8>> {
@@ -45,32 +64,79 @@ fn embedded(path: &Path) -> Option<Vec<u8>> {
         .map(|p| p.data().to_vec())
 }
 
-/// An image file in the album's folder.
-fn folder_image(track: &Path) -> Option<Vec<u8>> {
-    let dir = track.parent()?;
-    let mut images: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png"))
-        })
+/// Ranks an image file name: lower is better.
+fn image_rank(p: &Path) -> (usize, usize) {
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let words: Vec<&str> = stem
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
         .collect();
-    let rank = |p: &PathBuf| {
-        let stem = p
-            .file_stem()
-            .and_then(|s| s.to_str())
+    let named = FOLDER_NAMES
+        .iter()
+        .position(|n| stem == *n)
+        .or_else(|| {
+            FOLDER_NAMES
+                .iter()
+                .position(|n| words.contains(n))
+                .map(|i| i + FOLDER_NAMES.len())
+        })
+        .unwrap_or(2 * FOLDER_NAMES.len());
+    let not_front = words.iter().any(|w| NOT_FRONT.contains(w)) as usize;
+    (not_front, named)
+}
+
+/// Folders where an album's images may be: each file's folder, and the
+/// parent of disc folders ("CD1", "Disc 2").
+fn album_dirs(tracks: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for t in tracks {
+        let Some(dir) = t.parent() else { continue };
+        let mut add = |d: &Path| {
+            if !dirs.iter().any(|x| x == d) {
+                dirs.push(d.to_path_buf());
+            }
+        };
+        add(dir);
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
             .unwrap_or("")
-            .to_ascii_lowercase();
-        FOLDER_NAMES
-            .iter()
-            .position(|n| *n == stem)
-            .unwrap_or(FOLDER_NAMES.len())
-    };
-    images.sort_by_key(|p| (rank(p), p.clone()));
-    std::fs::read(images.first()?).ok()
+            .to_lowercase();
+        let disc_folder = ["cd", "disc", "disk"].iter().any(|p| {
+            name.strip_prefix(p)
+                .is_some_and(|r| r.trim().chars().all(|c| c.is_ascii_digit()))
+        });
+        if disc_folder && let Some(parent) = dir.parent() {
+            add(parent);
+        }
+    }
+    dirs
+}
+
+/// The best image file in the album's folders.
+fn folder_image(tracks: &[PathBuf]) -> Option<Vec<u8>> {
+    let mut images: Vec<PathBuf> = album_dirs(tracks)
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.path()))
+        .filter(|p| is_image(p))
+        .collect();
+    images.sort_by_key(|p| (image_rank(p), p.clone()));
+    images.iter().find_map(|p| std::fs::read(p).ok())
+}
+
+/// Local artwork: an embedded cover in the first few files, else an image
+/// in the album's folders.
+fn local_art(tracks: &[PathBuf]) -> Option<Vec<u8>> {
+    tracks
+        .iter()
+        .take(EMBEDDED_TRIES)
+        .find_map(|t| embedded(t))
+        .or_else(|| folder_image(tracks))
 }
 
 /// Scales `bytes` to fit `size`×`size` and encodes JPEG.
@@ -114,8 +180,24 @@ impl Artwork {
         self.dir.join(format!("a{}-{size}.jpg", album.0))
     }
 
+    /// "No artwork found" marker; the suffix changes whenever the lookup
+    /// improves, so older markers are ignored.
     fn missing_marker(&self, album: AlbumId) -> PathBuf {
-        self.dir.join(format!("a{}.none", album.0))
+        self.dir.join(format!("a{}.{MISSING_SUFFIX}", album.0))
+    }
+
+    /// Forgets every "no artwork" result, e.g. after the app gains access to
+    /// images or a rescan; cached covers are kept.
+    pub fn retry_missing(&self) {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x != "jpg") {
+                let _ = std::fs::remove_file(p);
+            }
+        }
     }
 
     /// Path of the album's artwork scaled to `size`, fetching it when needed.
@@ -165,8 +247,8 @@ impl Artwork {
             .and_then(|k| self.secrets.get(k));
         match provider.kind {
             ProviderKind::Local => {
-                let track = PathBuf::from(info.track_path?);
-                embedded(&track).or_else(|| folder_image(&track))
+                let tracks: Vec<PathBuf> = info.track_paths.iter().map(PathBuf::from).collect();
+                local_art(&tracks)
             }
             ProviderKind::Subsonic => {
                 let cfg =
@@ -226,14 +308,42 @@ mod tests {
     #[test]
     fn folder_images_prefer_cover_names() {
         let dir = tempfile::tempdir().unwrap();
+        let track = [dir.path().join("01.flac")];
         std::fs::write(dir.path().join("zzz.jpg"), b"z").unwrap();
         std::fs::write(dir.path().join("Folder.JPG"), b"folder").unwrap();
         std::fs::write(dir.path().join("cover.png"), b"cover").unwrap();
-        assert_eq!(folder_image(&dir.path().join("01.flac")).unwrap(), b"cover");
+        assert_eq!(folder_image(&track).unwrap(), b"cover");
         std::fs::remove_file(dir.path().join("cover.png")).unwrap();
+        assert_eq!(folder_image(&track).unwrap(), b"folder");
+    }
+
+    #[test]
+    fn scans_of_the_disc_or_back_lose_to_the_front() {
+        let dir = tempfile::tempdir().unwrap();
+        let track = [dir.path().join("01.flac")];
+        std::fs::write(dir.path().join("00 cd.jpg"), b"cd").unwrap();
+        std::fs::write(dir.path().join("00 front.jpg"), b"front").unwrap();
+        std::fs::write(dir.path().join("back.jpg"), b"back").unwrap();
+        assert_eq!(folder_image(&track).unwrap(), b"front");
+        std::fs::remove_file(dir.path().join("00 front.jpg")).unwrap();
+        std::fs::write(dir.path().join("scan.webp"), b"webp").unwrap();
         assert_eq!(
-            folder_image(&dir.path().join("01.flac")).unwrap(),
-            b"folder"
+            folder_image(&track).unwrap(),
+            b"webp",
+            "any image before disc and back scans"
         );
+    }
+
+    #[test]
+    fn disc_folders_use_the_album_folder_image() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("CD1")).unwrap();
+        std::fs::write(dir.path().join("cover.jpg"), b"cover").unwrap();
+        let track = [dir.path().join("CD1").join("01.flac")];
+        assert_eq!(folder_image(&track).unwrap(), b"cover");
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(plain.path().join("Live")).unwrap();
+        std::fs::write(plain.path().join("cover.jpg"), b"cover").unwrap();
+        assert!(folder_image(&[plain.path().join("Live").join("01.flac")]).is_none());
     }
 }

@@ -521,6 +521,12 @@ impl Core {
             .map(|p| p.to_string_lossy().into_owned())
     }
 
+    /// Looks again for covers that were not found (e.g. once image files
+    /// became readable).
+    pub fn retry_missing_art(&self) {
+        self.app.retry_missing_art();
+    }
+
     /// Cover of what is playing on the controlled device (this one by default).
     pub fn current_art(&self, size: u32) -> Option<String> {
         let path = match self.target() {

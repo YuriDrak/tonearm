@@ -75,13 +75,27 @@ import uniffi.tonearm_ffi.TrackItem
 class MainActivity : ComponentActivity() {
     private var controller: MediaController? = null
 
+    @Deprecated("Activity result API is used for the in-app request; this covers the startup one.")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val images = permissions.indexOf(PhoneMusic.imagePermission)
+        if (images >= 0 && grantResults.getOrNull(images) == PackageManager.PERMISSION_GRANTED) {
+            coversAllowed(application.tonearm.core)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        val missing = buildList {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) add(Manifest.permission.POST_NOTIFICATIONS)
+            // Phone music added before covers needed their own permission.
+            if (PhoneMusic.granted(this@MainActivity) && !PhoneMusic.imagesGranted(this@MainActivity)) {
+                PhoneMusic.imagePermission?.let { add(it) }
+            }
         }
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
         val core = application.tonearm.core
         setContent {
             val scheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
@@ -377,8 +391,9 @@ private fun ServersScreen(core: Core, setStatus: (String) -> Unit) {
         reload++
         syncAll()
     }
-    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) addPhoneMusic() else setStatus("Permission to read music was refused")
+    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (PhoneMusic.imagePermission?.let { result[it] } == true) coversAllowed(core)
+        if (PhoneMusic.granted(context)) addPhoneMusic() else setStatus("Permission to read music was refused")
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -386,7 +401,8 @@ private fun ServersScreen(core: Core, setStatus: (String) -> Unit) {
         items(folders) { f -> Text(f, style = MaterialTheme.typography.bodySmall) }
         item {
             Button(enabled = !busy, onClick = {
-                if (PhoneMusic.granted(context)) addPhoneMusic() else askPermission.launch(PhoneMusic.permission)
+                if (PhoneMusic.granted(context) && PhoneMusic.imagesGranted(context)) addPhoneMusic()
+                else askPermission.launch(PhoneMusic.permissions)
             }) { Text(if (folders.isEmpty()) "Find music on this phone" else "Look for more music") }
         }
         item { HorizontalDivider() }
@@ -541,4 +557,12 @@ private fun DevicesScreen(core: Core, setStatus: (String) -> Unit) {
             }) { Text("Pair") }
         }
     }
+}
+
+/** Covers stored as image files became readable: look again for missing ones. */
+fun coversAllowed(core: Core) {
+    Thread {
+        core.retryMissingArt()
+        android.os.Handler(android.os.Looper.getMainLooper()).post { ArtCache.retryMissing() }
+    }.start()
 }

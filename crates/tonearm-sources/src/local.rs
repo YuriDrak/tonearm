@@ -296,7 +296,7 @@ pub fn sync(
             let remote_id = path.to_string_lossy().into_owned();
             seen.insert(remote_id.clone());
             processed += 1;
-            if processed % 50 == 0 {
+            if processed.is_multiple_of(50) {
                 progress(Progress {
                     phase: Phase::Reading,
                     files_found: files.len(),

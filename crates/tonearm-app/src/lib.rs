@@ -278,7 +278,18 @@ impl AppCore {
             sources::SourceError::new(sources::SourceErrorKind::Other, e.to_string())
         })?;
         let secret = p.secret_ref.as_deref().and_then(|k| self.secrets.get(k));
-        sources::sync(&self.db, &p, secret.as_deref(), full, cancel, progress)
+        let report = sources::sync(&self.db, &p, secret.as_deref(), full, cancel, progress)?;
+        if report.added + report.updated + report.removed > 0 {
+            // New or retagged files may bring covers that were missing.
+            self.art.retry_missing();
+        }
+        Ok(report)
+    }
+
+    /// Looks again for artwork that was not found before (e.g. once the app
+    /// may read image files).
+    pub fn retry_missing_art(&self) {
+        self.art.retry_missing();
     }
 
     /// Syncs every source; returns each one's outcome.
