@@ -8,7 +8,10 @@ use crate::error::{LibraryError, Result};
 use rusqlite::Connection;
 
 /// Ordered migrations. Index + 1 is the resulting `user_version`.
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_play_queue.sql"),
+];
 
 /// The schema version this build writes.
 pub fn latest_version() -> i64 {

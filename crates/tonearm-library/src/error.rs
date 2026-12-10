@@ -15,6 +15,8 @@ pub enum LibraryError {
     SchemaTooNew { found: i64, supported: i64 },
     #[error("invalid value for setting {0}")]
     InvalidSetting(&'static str),
+    #[error("invalid input: {0}")]
+    Invalid(String),
 }
 
 pub type Result<T, E = LibraryError> = std::result::Result<T, E>;
