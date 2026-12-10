@@ -11,7 +11,7 @@ Maps every feature in the spec (`docs/symfonium-spec/`) and in `PROTOCOL.md` to 
 
 Feature IDs come from each area's feature index. Areas without one (01, 02, 14, 16) use section-based IDs defined here.
 
-Last updated: 2026-12-10, slice 3 (playback engine) in progress.
+Last updated: 2026-12-10, slice 4 (queue + app facade).
 
 ## Phase 1 — Linux desktop client (definition of done)
 
@@ -21,8 +21,8 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 |---|---|---|
 | D1 | `tonearm-desktop` builds and starts on Linux; adds a music folder, scans it, and browses albums, artists, tracks and search results (manual run + UI-model tests) | not started |
 | D2 | Plays gaplessly with play/pause/seek/next/previous/volume (engine tests done; end-to-end in the app) | partial: engine done (slice 3) |
-| D3 | Queue: add, play next, move, remove, clear, shuffle with restorable order, repeat off/all/one; queue and position survive a restart (app tests) | not started |
-| D4 | Play history and play/skip counts recorded with thresholds (app tests) | partial: storage done (slice 1) |
+| D3 | Queue: add, play next, move, remove, clear, shuffle with restorable order, repeat off/all/one; queue and position survive a restart (app tests) | done in the core (`tonearm-app` tests); UI pending |
+| D4 | Play history and play/skip counts recorded with thresholds (app tests) | done (`tonearm-app` tests) |
 | D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | not started |
 | D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | not started |
 | D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | partial: protocol v1 done |
@@ -41,8 +41,8 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 |---|---|
 | verified | 0 |
 | done | 7 |
-| partial | 22 |
-| not started | 125 |
+| partial | 23 |
+| not started | 124 |
 
 Done features so far: the remote protocol (R1–R7). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
@@ -88,7 +88,7 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 | ID | Feature | Slice | Status | Notes |
 |---|---|---|---|---|
 | F3.1 | Playback engine and source resolution | 3 | partial | Engine done (`tonearm-playback`): 2 decoder slots, ≈3 s pre-buffer, wait-free render thread, `MediaOpener` trait with local `FileOpener`, events for start/end/duration/errors/need-next. Source resolution policy (offline → cache → stream) waits for slices 4 and 8 |
-| F3.2 | Queue model, operations, multiple queues | 4 | not started | |
+| F3.2 | Queue model, operations, multiple queues | 4 | partial | `tonearm-app::PlayQueue` + player: replace, insert next/end/index, remove (current moves on), move, clear, shuffle with restorable original order, repeat off/all/one, stable uids and protocol deltas; the last 15 queues saved (schema v2) and the active one restored with its position. Missing: switching between saved queues in the UI, queue cleanup options |
 | F3.3 | Output routing, USB DAC, DSD, bit-perfect | 3 | partial | Default device via cpal (PipeWire/Pulse/ALSA on Linux, AAudio on Android; arm64 build checked); engine renders at the device rate, resampling once (rubato). Pass-through at native rate is bit-exact (capture tests). Device selection, routing changes and USB DAC pending |
 | F3.4 | DSP, equalizer, AutoEQ, ReplayGain | 9 | not started | See A16 |
 | F3.5 | Fades, crossfade, smart fades, gapless | 3, 9 | partial | Sample-exact gapless splice; crossfade with curves where both fades end together; no crossfade into items that disallow it (sequential albums); mix-only via the Flat curve; short fades on start/pause/resume/seek. Missing: fade-out before stop/skip/seek, smart fades (waveform analysis) |
@@ -96,8 +96,8 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 | F3.7 | Media session, notification, headset, audio focus | 5, 6 | not started | MPRIS on Linux, Media3 on Android |
 | F3.8 | Renderers and casting | 10 | not started | See A15 |
 | F3.9 | Now Playing UI and sleep timer | 5, 6 | not started | |
-| F3.10 | History, resume, user-data sync | 1, 3 | partial | History events, counters, resume point storage done; the engine reports `listened_ms` per item (seeked-over audio excluded) for the play/skip thresholds, which slice 4 applies |
-| F3.11 | Reliability and error recovery | 3 | partial | Open/decode errors become `Error` + `TrackEnded(Error)` events; corrupt packets are skipped; underruns counted only while audio flows; device failure flagged. Retry and skip-on-error policy pending (app, slice 4) |
+| F3.10 | History, resume, user-data sync | 1, 3 | partial | Play/skip thresholds applied on every item end (`history::outcome`), counters and events written; queue position saved and restored. Missing: per-track resume points for long tracks/audiobooks, provider user-data sync |
+| F3.11 | Reliability and error recovery | 3 | partial | Open/decode errors reported; unresolvable items marked `unavailable` and skipped; failed items skipped until 5 in a row; a next item that arrives too late for gapless still plays. Missing: retry with backoff for network sources |
 
 ## A04 — Playlists and mixes (slice 4)
 

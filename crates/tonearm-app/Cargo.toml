@@ -1,0 +1,34 @@
+[package]
+name = "tonearm-app"
+description = "AppCore facade: library, local sources, play queue and player service shared by every frontend (ARCHITECTURE.md §5)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["cpal-output"]
+cpal-output = ["tonearm-playback/cpal-output"]
+
+[dependencies]
+tonearm-core = { path = "../tonearm-core" }
+tonearm-library = { path = "../tonearm-library" }
+tonearm-sources = { path = "../tonearm-sources" }
+tonearm-playback = { path = "../tonearm-playback", default-features = false }
+tonearm-remote = { path = "../tonearm-remote" }
+tokio = { version = "1.54", features = ["sync"] }
+rand = "0.8"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+tonearm-testkit = { path = "../tonearm-testkit" }
+tempfile = "3"
+tokio = { version = "1.54", features = ["sync", "rt", "macros", "time"] }
+
+[lints]
+workspace = true

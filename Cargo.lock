@@ -2180,6 +2180,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tonearm-app"
+version = "0.1.0"
+dependencies = [
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tonearm-core",
+ "tonearm-library",
+ "tonearm-playback",
+ "tonearm-remote",
+ "tonearm-sources",
+ "tonearm-testkit",
+ "tracing",
+]
+
+[[package]]
 name = "tonearm-core"
 version = "0.1.0"
 dependencies = [

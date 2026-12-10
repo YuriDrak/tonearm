@@ -1,0 +1,112 @@
+//! Portable media references (PROTOCOL.md §8.3) for library tracks, and their
+//! resolution back to something the engine can open.
+
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use tonearm_core::TrackId;
+use tonearm_core::model::{Provider, ProviderKind, Track};
+use tonearm_library::Database;
+use tonearm_remote::model::{ItemMeta, MediaHint, MediaRef, NewItem, Origin, SourceRef};
+
+/// Protocol `kind` string for a provider kind.
+pub fn kind_name(k: ProviderKind) -> &'static str {
+    k.as_str()
+}
+
+/// `server` key: first 8 bytes of SHA-256 of the provider's identity, in hex.
+/// For local folders the identity is the first root path (machine-specific by
+/// nature; other devices fall back to the path hint).
+pub fn server_key(p: &Provider) -> String {
+    let identity = p
+        .config
+        .get("base_url")
+        .or_else(|| p.config.pointer("/roots/0/path"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("provider-{}", p.id.0));
+    let digest = Sha256::digest(identity.trim_end_matches('/').as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Builds a queue item for a library track.
+pub fn new_item(p: &Provider, t: &Track) -> NewItem {
+    NewItem {
+        media: MediaRef {
+            source: SourceRef {
+                kind: kind_name(p.kind).to_owned(),
+                server: server_key(p),
+            },
+            id: t.remote_id.clone(),
+            hint: MediaHint {
+                path: t.path.clone(),
+                ..MediaHint::default()
+            },
+        },
+        meta: ItemMeta {
+            title: t.title.clone(),
+            artist: (!t.artist_display.is_empty()).then(|| t.artist_display.clone()),
+            album: t.album_title.clone(),
+            duration_ms: t.duration_ms,
+            art: None,
+            unavailable: false,
+        },
+        origin: Origin::User,
+    }
+}
+
+/// Something the engine can open, plus the library track when known (for history).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub locator: String,
+    pub extension: Option<String>,
+    pub track: Option<TrackId>,
+}
+
+/// Turns media references into playable locators.
+pub trait Resolver: Send + Sync + 'static {
+    fn resolve(&self, media: &MediaRef) -> Option<Resolved>;
+}
+
+/// Resolves against the library (local providers), then falls back to the path hint.
+#[derive(Debug, Clone)]
+pub struct LibraryResolver {
+    db: std::sync::Arc<Database>,
+}
+
+impl LibraryResolver {
+    pub fn new(db: std::sync::Arc<Database>) -> Self {
+        LibraryResolver { db }
+    }
+}
+
+fn file(path: &str, track: Option<TrackId>) -> Option<Resolved> {
+    let p = Path::new(path);
+    p.is_file().then(|| Resolved {
+        locator: path.to_owned(),
+        extension: p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_lowercase),
+        track,
+    })
+}
+
+impl Resolver for LibraryResolver {
+    fn resolve(&self, media: &MediaRef) -> Option<Resolved> {
+        if let Ok(providers) = self.db.providers() {
+            for p in providers.iter().filter(|p| {
+                kind_name(p.kind) == media.source.kind && server_key(p) == media.source.server
+            }) {
+                if let Ok(Some(t)) = self.db.find_track(p.id, &media.id)
+                    && p.kind == ProviderKind::Local
+                    && let Some(r) = t.path.as_deref().and_then(|path| file(path, Some(t.id)))
+                {
+                    return Some(r);
+                }
+            }
+        }
+        // Path hint: another device's local file that also exists here, or a
+        // file outside the library.
+        media.hint.path.as_deref().and_then(|p| file(p, None))
+    }
+}
