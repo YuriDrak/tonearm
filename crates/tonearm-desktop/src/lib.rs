@@ -258,29 +258,12 @@ fn source_config(
             serde_json::json!({ "base_url": url, "username": user }),
         ))
     };
-    // Must match `source-kinds` in ui/app.slint.
+    // Must match `source-kinds` in ui/app.slint. Only Navidrome/Subsonic and
+    // Jellyfin are offered (owner's scope, see CLAUDE.md); the other providers
+    // stay in tonearm-sources, parked.
     match kind_index {
         0 => server(ProviderKind::Subsonic),
         1 => server(ProviderKind::Jellyfin),
-        2 => server(ProviderKind::Emby),
-        3 => Some((ProviderKind::Plex, serde_json::json!({ "base_url": url }))),
-        4 => server(ProviderKind::Audiobookshelf),
-        5 => server(ProviderKind::Kodi),
-        6 => server(ProviderKind::Webdav),
-        7 => {
-            // \\host\share\folder or smb://host/share/folder
-            let t = url
-                .trim_start_matches("smb://")
-                .trim_start_matches(['\\', '/']);
-            let mut parts = t.splitn(3, ['\\', '/']);
-            let host = parts.next().unwrap_or("");
-            let share = parts.next().unwrap_or("");
-            let folder = parts.next().unwrap_or("");
-            Some((
-                ProviderKind::Smb,
-                serde_json::json!({ "host": host, "share": share, "folder": folder, "username": user }),
-            ))
-        }
         _ => None,
     }
 }
@@ -1207,16 +1190,7 @@ mod tests {
 
     #[test]
     fn every_offered_kind_has_a_config() {
-        let kinds = [
-            ProviderKind::Subsonic,
-            ProviderKind::Jellyfin,
-            ProviderKind::Emby,
-            ProviderKind::Plex,
-            ProviderKind::Audiobookshelf,
-            ProviderKind::Kodi,
-            ProviderKind::Webdav,
-            ProviderKind::Smb,
-        ];
+        let kinds = [ProviderKind::Subsonic, ProviderKind::Jellyfin];
         for (i, k) in kinds.iter().enumerate() {
             assert_eq!(
                 source_config(i as i32, "http://h", "u").map(|c| c.0),
@@ -1225,23 +1199,10 @@ mod tests {
             );
         }
         assert!(source_config(kinds.len() as i32, "x", "u").is_none());
-        let (_, smb) = source_config(7, r"\\NAS\music\Albums\Live", "ann").unwrap();
-        assert_eq!(
-            (
-                smb["host"].as_str(),
-                smb["share"].as_str(),
-                smb["folder"].as_str()
-            ),
-            (Some("NAS"), Some("music"), Some("Albums\\Live"))
-        );
-        let (_, smb) = source_config(7, "smb://nas/music", "ann").unwrap();
-        assert_eq!(
-            (
-                smb["host"].as_str(),
-                smb["share"].as_str(),
-                smb["folder"].as_str()
-            ),
-            (Some("nas"), Some("music"), Some(""))
+        let slint = include_str!("../ui/app.slint");
+        assert!(
+            slint.contains(r#"source-kinds: ["Navidrome / Subsonic", "Jellyfin"]"#),
+            "menu and mapping agree"
         );
     }
 }
