@@ -14,7 +14,7 @@ Feature IDs come from each area's feature index. Areas without one (01, 02, 14, 
 
 Scope (owner, 2026-12-10): media sources limited to Navidrome/Subsonic and Jellyfin; the rest are parked (CLAUDE.md).
 
-Last updated: 2026-12-10, end of the phase 1 build-out (slices 3–5, 11, playlists). Phase 1 is code-complete; D6, D7 and D9 wait on checks only the owner can run.
+Last updated: 2026-12-10, end of the phase 1 build-out (slices 3–5, 11, playlists). Phase 1 is code-complete; only D7 and the `--player` run on the Pi still need checks the owner can run.
 
 ## Phase 1 — Linux desktop client (definition of done)
 
@@ -30,14 +30,13 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | done for the hub: static aarch64 build runs on the Orange Pi 4A (Debian 12, 2 GB) as a lingering systemd user service; 1.7 MB RSS; SIGUSR1 opens pairing. Player mode (`--player`, native build on the board) not run yet |
 | D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | done in code (app + UI tests); verified live against the Pi hub with `hub-check`: pairing, registry, relayed control (≈4 ms round trips, session open ≈107 ms). **Needs the owner:** desktop ↔ another machine with real audio |
 | D8 | Playlists: create, edit, M3U import/export (library tests) | done: schema v3 playlists (entries keep path/title outside the library), M3U/M3U8 parser+writer, import/export/save-queue in the app, Playlists page; library, app and UI tests |
-| D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | partial: every job passes when run locally (fmt, clippy 0 warnings, all tests incl. D-Bus, 3 Android ABIs, aarch64 musl hub). **Needs the owner:** a GitHub remote to run it |
+| D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | done: green on GitHub Actions (run 48660384435, 2026-12-10) — lint, test-linux (incl. D-Bus and the 20k-track run), android-cross and pi-cross |
 
 ### Waiting on the owner
 
 1. ~~**D6** Run the hub on the Orange Pi~~ done 2026-12-10 (user service, see docs/pi-hub.md). Still open: `--player` on the board.
 2. **D7** Two-machine run: desktop ↔ another desktop or the Pi, directly and through the hub (Devices page).
-3. **D9** Push to a GitHub remote so CI runs.
-4. `sudo apt install libfontconfig-dev` removes the local pkg-config shim (see Blockers).
+3. `sudo apt install libfontconfig-dev` removes the local pkg-config shim (see Blockers).
 
 ## Phase 2 — Android app (started 2026-12-10)
 
