@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only the window before Compose draws; Compose themes everything else. -->
+    <style name="Theme.Tonearm" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+    <color name="window">#FFF9F6F3</color>
+    <color name="launcher_bg">#FFB5651D</color>
+</resources>

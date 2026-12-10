@@ -3,29 +3,21 @@ package dev.tonearm.app
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.unit.Dp
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Decoded covers kept in memory (the core keeps the files on disk). */
+/**
+ * Decoded covers kept in memory (the core keeps the files on disk). Covers
+ * are decoded close to the size they are shown at, so a grid of 100 albums
+ * does not hold 100 full-size bitmaps.
+ */
 object ArtCache {
-    private val cache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
 
@@ -37,24 +29,32 @@ object ArtCache {
         generation++
     }
 
-    fun load(path: String?): Bitmap? {
+    fun load(path: String?, px: Int): Bitmap? {
         if (path == null) return null
-        cache.get(path)?.let { return it }
-        return BitmapFactory.decodeFile(path)?.also { cache.put(path, it) }
+        val key = "$path@$px"
+        cache.get(key)?.let { return it }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= px && bounds.outHeight / (sample * 2) >= px) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeFile(path, opts)?.also { cache.put(key, it) }
     }
 }
 
-/** A cover, or a placeholder; `path` is fetched off the main thread. */
+/**
+ * A cover bitmap for `key`, fetched and decoded off the main thread; null
+ * while loading or when there is none. `fetch` returns the file path.
+ */
 @Composable
-fun Cover(key: Any?, size: Dp, fetch: suspend () -> String?) {
-    val bitmap by produceState<ImageBitmap?>(null, key, ArtCache.generation) {
-        value = withContext(Dispatchers.IO) { ArtCache.load(runCatching { fetch() }.getOrNull())?.asImageBitmap() }
+fun rememberArt(key: Any?, px: Int, fetch: suspend () -> String?): Bitmap? {
+    val bitmap by produceState<Bitmap?>(null, key, px, ArtCache.generation) {
+        value = if (key == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) { ArtCache.load(runCatching { fetch() }.getOrNull(), px) }
+        }
     }
-    val shape = RoundedCornerShape(6)
-    val b = bitmap
-    if (b != null) {
-        Image(b, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(size).clip(shape))
-    } else {
-        Box(Modifier.size(size).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant))
-    }
+    return bitmap
 }
