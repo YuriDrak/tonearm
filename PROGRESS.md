@@ -45,7 +45,7 @@ Owner's choice: Kotlin + Jetpack Compose UI, Media3 playback service, UniFFI bin
 | # | Item | Status |
 |---|---|---|
 | P2.1 | `tonearm-ffi`: library, playback, queue, sources (Navidrome/Jellyfin) and change callbacks over UniFFI; JNI hook giving cpal the app context (AAudio) | done (builds for arm64-v8a and x86_64) |
-| P2.2 | Gradle project `android/`: Compose UI (library, album, search, queue, servers, now-playing bar) | first version |
+| P2.2 | Gradle project `android/`: Compose UI (library, album, search, queue, servers, now-playing bar) | first version; installed on the owner's phone (Android 16, arm64): starts, loads the core, opens AAudio, registers the media session |
 | P2.3 | Media3 `MediaSessionService` with `CorePlayer` (SimpleBasePlayer facade): notification, lock screen, Bluetooth/headset controls | first version |
 | P2.4 | Remote control (pair with the hub and other devices) on Android | not started |
 | P2.5 | Local music on the phone (MediaStore / SAF) | not started |
@@ -324,4 +324,6 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | Local sync | Changing tag options needs a full sync to apply to unchanged files | The settings UI will offer a full sync after such changes (slice 5) |
 | Local sync | Identity is the absolute path; moving the library folder re-adds tracks and loses user data | Path-independent identity (content hash or relative path per root) before the Android slice |
 | Sources | Owner's Navidrome (Orange Pi, Docker) serves files at ~0.2-0.3 MB/s in total (disk 95 MB/s, SSH 3.2 MB/s), so first audio of a FLAC takes ~2.3 s; later tracks are prepared during playback | Owner: check the Docker port proxy / network path on the Pi. App: offer Opus transcoding for slow links in the source settings |
+| Android | The AAudio stream is opened at app start and runs (silence) while idle: battery cost | Open/close the output with playback (engine output lifecycle) |
+| Android | Rust `tracing` lines do not reach logcat yet (android_logger set up, tracing→log bridge not effective) | Use a tracing subscriber that writes to logcat |
 | Library | Ingest repeats album/artist lookups per track (≈160 µs/track release) | Batch-level cache when 100k-track budgets are measured |
