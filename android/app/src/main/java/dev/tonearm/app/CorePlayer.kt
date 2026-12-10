@@ -41,10 +41,20 @@ class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(loop
         }
     }
 
+    /** Audio focus and becoming-noisy; set by the service. */
+    var focus: AudioFocus? = null
+
+    private fun changed() {
+        val playing = runCatching { core.nowPlaying().playing }.getOrDefault(false)
+        val local = runCatching { core.controlling() == null }.getOrDefault(true)
+        focus?.update(playing, local)
+        invalidateState()
+    }
+
     init {
         core.setListener(object : CoreListener {
             override fun onPlayerChanged() {
-                handler.post { invalidateState() }
+                handler.post { changed() }
             }
         })
     }

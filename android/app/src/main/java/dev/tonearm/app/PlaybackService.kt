@@ -8,16 +8,21 @@ import androidx.media3.session.MediaSessionService
 @UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var focus: AudioFocus? = null
 
     override fun onCreate() {
         super.onCreate()
-        val player = CorePlayer(application.tonearm.core, mainLooper)
+        val core = application.tonearm.core
+        val player = CorePlayer(core, mainLooper)
+        focus = AudioFocus(this, core, android.os.Handler(mainLooper)).also { player.focus = it }
         session = MediaSession.Builder(this, player).build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        focus?.release()
+        focus = null
         session?.run {
             player.release()
             release()
