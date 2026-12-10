@@ -367,6 +367,12 @@ impl Session {
         self.events.recv().await
     }
 
+    /// Takes the event stream, so one task can consume events while the session
+    /// is shared (e.g. in an `Arc`) for requests. Later `next_event` calls return `None`.
+    pub fn take_events(&mut self) -> mpsc::UnboundedReceiver<Event> {
+        std::mem::replace(&mut self.events, mpsc::unbounded_channel().1)
+    }
+
     pub fn try_next_event(&mut self) -> Option<Event> {
         self.events.try_recv().ok()
     }

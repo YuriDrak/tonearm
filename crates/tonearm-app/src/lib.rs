@@ -10,6 +10,7 @@
 pub mod history;
 pub mod player;
 pub mod queue;
+pub mod remote;
 pub mod resolve;
 
 use std::path::{Path, PathBuf};

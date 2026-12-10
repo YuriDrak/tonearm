@@ -299,6 +299,7 @@ async fn run_player(args: &Args, dir: &Path) -> AnyResult<()> {
         port: server.local_addr().port(),
         player: true,
         controller: false,
+        hub: false,
         pairing_open: false,
     })
     .map_err(|e| format!("mDNS: {e}"))?;

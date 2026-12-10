@@ -16,6 +16,7 @@ async fn advertised_player_is_found_with_its_txt_data() {
         port: 47131,
         player: true,
         controller: false,
+        hub: false,
         pairing_open: true,
     })
     .unwrap();

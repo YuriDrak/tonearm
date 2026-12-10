@@ -17,15 +17,18 @@ pub struct AdvertiseInfo {
     pub port: u16,
     pub player: bool,
     pub controller: bool,
+    /// Hub role (PROTOCOL.md §16.1).
+    pub hub: bool,
     pub pairing_open: bool,
 }
 
 impl AdvertiseInfo {
     fn roles(&self) -> String {
         format!(
-            "{}{}",
+            "{}{}{}",
             if self.player { "p" } else { "" },
-            if self.controller { "c" } else { "" }
+            if self.controller { "c" } else { "" },
+            if self.hub { "h" } else { "" }
         )
     }
 
@@ -107,6 +110,7 @@ pub struct DiscoveredDevice {
     pub versions: Vec<u32>,
     pub player: bool,
     pub controller: bool,
+    pub hub: bool,
     pub pairing_open: bool,
 }
 
@@ -174,6 +178,7 @@ impl Browser {
                             .collect(),
                         player: roles.contains('p'),
                         controller: roles.contains('c'),
+                        hub: roles.contains('h'),
                         pairing_open: flag("pw") == Some("1"),
                     }));
                 }

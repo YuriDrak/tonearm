@@ -25,7 +25,7 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | D4 | Play history and play/skip counts recorded with thresholds (app tests) | done (`tonearm-app` tests) |
 | D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | done: `tonearm-linux::mpris`, D-Bus integration test on a private bus (CI too); registered live on KDE |
 | D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | not started |
-| D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | partial: protocol v1 done |
+| D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | partial: `tonearm-app::remote::RemoteService` does all of it (app-level test with hub + two instances); desktop UI and two-machine run pending |
 | D8 | Playlists: create, edit, M3U import/export (library tests) | not started |
 | D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | partial: no aarch64 job yet |
 

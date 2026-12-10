@@ -17,7 +17,7 @@ tonearm-library = { path = "../tonearm-library" }
 tonearm-sources = { path = "../tonearm-sources" }
 tonearm-playback = { path = "../tonearm-playback", default-features = false }
 tonearm-remote = { path = "../tonearm-remote" }
-tokio = { version = "1.54", features = ["sync"] }
+tokio = { version = "1.54", features = ["sync", "rt", "rt-multi-thread", "net", "time", "macros"] }
 rand = "0.8"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
