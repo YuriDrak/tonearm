@@ -22,6 +22,8 @@ use tonearm_remote::DeviceId;
 
 slint::include_modules!();
 
+mod dsp;
+
 /// Formats milliseconds as `m:ss` or `h:mm:ss`.
 fn fmt_ms(ms: u64) -> String {
     let s = ms / 1000;
@@ -1021,6 +1023,13 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
             Err(e) => w.set_status(e.to_string().into()),
         }
     });
+    on!(st, ui, on_show_sound, |w| {
+        w.set_page(7);
+        match st.core.dsp_state() {
+            Ok(s) => dsp::apply(st, &w, &s),
+            Err(e) => w.set_status(e.to_string().into()),
+        }
+    });
     on!(st, ui, on_show_devices, |w| {
         w.set_page(5);
         refresh_devices(st, &ui);
@@ -1222,6 +1231,7 @@ pub fn build(
     });
     let w = AppWindow::new()?;
     wire(&st, &w);
+    dsp::wire(&st, &w);
     let ui = w.as_weak();
     if let Some(r) = &remote {
         w.set_remote_enabled(true);

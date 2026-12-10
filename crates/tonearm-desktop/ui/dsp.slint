@@ -1,0 +1,303 @@
+// Sound page (audio processing, A16). Data-driven: Rust (src/dsp.rs) fills
+// `DspUi` with sections of switches, choices and sliders, and receives every
+// edit through the callbacks by key. The graphic EQ, parametric table,
+// profiles and AutoEQ import have their own widgets.
+
+import { Button, CheckBox, ComboBox, LineEdit, Slider, Palette, ScrollView } from "std-widgets.slint";
+
+export struct FlagParam { key: string, label: string, value: bool }
+export struct ChoiceParam { key: string, label: string, options: [string], index: int }
+// `decimals`: digits shown after the point (0–2).
+export struct NumParam { key: string, label: string, value: float, min: float, max: float, step: float, unit: string, decimals: int }
+export struct DspSection { title: string, note: string, flags: [FlagParam], choices: [ChoiceParam], nums: [NumParam] }
+export struct BandRow { label: string, gain: float }
+export struct PeqRow { enabled: bool, kind: int, freq: string, gain: string, q: string }
+
+export global DspUi {
+    in property <string> output-label;
+    in property <string> profile-text;
+    in property <[string]> profile-names;
+    in property <int> profile-index: -1;
+    in property <bool> global-bypass;
+    in property <bool> output-bypass;
+    in property <[DspSection]> sections;
+
+    in property <bool> graphic-enabled;
+    in property <int> layout-index;
+    in property <[string]> layout-names: ["5 bands", "10 bands", "15 bands", "31 bands"];
+    in property <[string]> preset-names;
+    in property <[BandRow]> bands;
+    in property <float> band-min: -15;
+    in property <float> band-max: 15;
+    // SVG path of the response curve, in a 1000 × 300 box (±15 dB).
+    in property <string> curve;
+
+    in property <bool> peq-enabled;
+    in property <[string]> peq-kinds;
+    in property <[PeqRow]> peq;
+
+    callback flag(string, bool);
+    callback choice(string, int);
+    callback num(string, float);
+    callback band(int, float);
+    callback layout(int);
+    callback preset(int);
+    callback peq-flag(int, bool);
+    callback peq-kind(int, int);
+    // Row, field ("freq", "gain", "q"), text as typed.
+    callback peq-edit(int, string, string);
+    callback peq-add();
+    callback peq-remove(int);
+    callback load-profile(int);
+    callback save-profile();
+    callback save-profile-as(string);
+    callback delete-profile(int);
+    callback reset();
+    callback import-autoeq(string);
+}
+
+component Heading inherits Text {
+    font-size: 15px;
+    font-weight: 700;
+}
+
+component Param inherits HorizontalLayout {
+    in property <NumParam> p;
+    spacing: 8px;
+    height: 32px;
+    Text { text: p.label; width: 170px; vertical-alignment: center; overflow: elide; }
+    s := Slider {
+        horizontal-stretch: 1;
+        minimum: p.min;
+        maximum: p.max;
+        step: p.step;
+        value: p.value;
+        accessible-label: p.label;
+        changed(v) => { DspUi.num(p.key, v); }
+    }
+    Text {
+        width: 90px;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        property <float> scale: p.decimals <= 0 ? 1 : (p.decimals == 1 ? 10 : 100);
+        text: (round(s.value * scale) / scale) + (p.unit == "" ? "" : " " + p.unit);
+    }
+}
+
+component Card inherits Rectangle {
+    border-radius: 8px;
+    background: Palette.alternate-background.transparentize(40%);
+    border-width: 1px;
+    border-color: Palette.border.transparentize(50%);
+}
+
+export component DspPage inherits VerticalLayout {
+    padding: 16px;
+    spacing: 10px;
+
+    HorizontalLayout {
+        spacing: 10px;
+        Text { text: "Sound"; font-size: 20px; font-weight: 700; vertical-alignment: center; }
+        Text {
+            text: "Output: " + DspUi.output-label + "  ·  " + DspUi.profile-text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+            color: Palette.foreground.transparentize(30%);
+        }
+        CheckBox {
+            text: "Bypass on this output";
+            checked: DspUi.output-bypass;
+            toggled => { DspUi.flag("output-bypass", self.checked); }
+        }
+        CheckBox {
+            text: "Bypass all";
+            checked: DspUi.global-bypass;
+            toggled => { DspUi.flag("global-bypass", self.checked); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        profiles := ComboBox {
+            width: 200px;
+            model: DspUi.profile-names;
+            current-index: DspUi.profile-index;
+            accessible-label: "Profile";
+        }
+        Button { text: "Load"; enabled: profiles.current-index >= 0; clicked => { DspUi.load-profile(profiles.current-index); } }
+        Button { text: "Save"; enabled: DspUi.profile-index >= 0; clicked => { DspUi.save-profile(); } }
+        name := LineEdit { placeholder-text: "New profile name"; horizontal-stretch: 1; }
+        Button { text: "Save as"; clicked => { DspUi.save-profile-as(name.text); name.text = ""; } }
+        Button { text: "Delete"; enabled: profiles.current-index >= 0; clicked => { DspUi.delete-profile(profiles.current-index); } }
+        Button { text: "Reset"; clicked => { DspUi.reset(); } }
+    }
+
+    ScrollView {
+        vertical-stretch: 1;
+        VerticalLayout {
+            spacing: 12px;
+            padding-right: 12px;
+
+            // ---- graphic EQ ----
+            Card {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Heading { text: "Equalizer"; vertical-alignment: center; }
+                        CheckBox {
+                            text: "On";
+                            checked: DspUi.graphic-enabled;
+                            toggled => { DspUi.flag("graphic.enabled", self.checked); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        ComboBox {
+                            width: 120px;
+                            model: DspUi.layout-names;
+                            current-index: DspUi.layout-index;
+                            accessible-label: "Band layout";
+                            selected => { DspUi.layout(self.current-index); }
+                        }
+                        Text { text: "Preset"; vertical-alignment: center; }
+                        ComboBox {
+                            width: 170px;
+                            model: DspUi.preset-names;
+                            current-index: -1;
+                            accessible-label: "Preset";
+                            selected => { DspUi.preset(self.current-index); }
+                        }
+                    }
+                    // Response curve behind the band sliders.
+                    Rectangle {
+                        height: 220px;
+                        border-radius: 6px;
+                        background: Palette.background;
+                        clip: true;
+                        Path {
+                            width: parent.width;
+                            height: parent.height;
+                            viewbox-width: 1000;
+                            viewbox-height: 300;
+                            commands: "M 0 150 L 1000 150";
+                            stroke: Palette.border;
+                            stroke-width: 1px;
+                        }
+                        Path {
+                            width: parent.width;
+                            height: parent.height;
+                            viewbox-width: 1000;
+                            viewbox-height: 300;
+                            commands: DspUi.curve;
+                            stroke: Palette.accent-background;
+                            stroke-width: 2px;
+                            accessible-role: image;
+                            accessible-label: "Equalizer response curve";
+                        }
+                        HorizontalLayout {
+                            padding: 4px;
+                            for b[i] in DspUi.bands: VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 20px;
+                                spacing: 2px;
+                                Slider {
+                                    orientation: vertical;
+                                    vertical-stretch: 1;
+                                    minimum: DspUi.band-min;
+                                    maximum: DspUi.band-max;
+                                    step: 0.5;
+                                    value: b.gain;
+                                    enabled: DspUi.graphic-enabled;
+                                    accessible-label: b.label + " band gain";
+                                    changed(v) => { DspUi.band(i, v); }
+                                }
+                                Text { text: b.label; font-size: 10px; horizontal-alignment: center; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- parametric EQ ----
+            Card {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Heading { text: "Parametric EQ"; vertical-alignment: center; }
+                        CheckBox {
+                            text: "On";
+                            checked: DspUi.peq-enabled;
+                            toggled => { DspUi.flag("peq.enabled", self.checked); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        autoeq := LineEdit { placeholder-text: "AutoEQ ParametricEQ.txt / GraphicEQ.txt"; width: 300px; }
+                        Button { text: "Import"; clicked => { DspUi.import-autoeq(autoeq.text); } }
+                        Button { text: "Add filter"; clicked => { DspUi.peq-add(); } }
+                    }
+                    if DspUi.peq.length == 0: Text {
+                        text: "No filters. Add one, or import an AutoEQ profile for your headphones.";
+                        color: Palette.foreground.transparentize(40%);
+                    }
+                    for f[i] in DspUi.peq: HorizontalLayout {
+                        spacing: 8px;
+                        height: 34px;
+                        CheckBox {
+                            checked: f.enabled;
+                            accessible-label: "Filter " + (i + 1) + " on";
+                            toggled => { DspUi.peq-flag(i, self.checked); }
+                        }
+                        ComboBox {
+                            width: 130px;
+                            model: DspUi.peq-kinds;
+                            current-index: f.kind;
+                            accessible-label: "Filter " + (i + 1) + " type";
+                            selected => { DspUi.peq-kind(i, self.current-index); }
+                        }
+                        Text { text: "Hz"; vertical-alignment: center; }
+                        LineEdit { text: f.freq; width: 90px; accessible-label: "Frequency"; accepted(t) => { DspUi.peq-edit(i, "freq", t); } }
+                        Text { text: "dB"; vertical-alignment: center; }
+                        LineEdit { text: f.gain; width: 70px; accessible-label: "Gain"; accepted(t) => { DspUi.peq-edit(i, "gain", t); } }
+                        Text { text: "Q"; vertical-alignment: center; }
+                        LineEdit { text: f.q; width: 70px; accessible-label: "Q"; accepted(t) => { DspUi.peq-edit(i, "q", t); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "Remove"; clicked => { DspUi.peq-remove(i); } }
+                    }
+                }
+            }
+
+            // ---- every other stage ----
+            for s in DspUi.sections: Card {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 4px;
+                    Heading { text: s.title; }
+                    if s.note != "": Text { text: s.note; font-size: 11px; wrap: word-wrap; color: Palette.foreground.transparentize(40%); }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        alignment: start;
+                        for f in s.flags: CheckBox {
+                            text: f.label;
+                            checked: f.value;
+                            toggled => { DspUi.flag(f.key, self.checked); }
+                        }
+                    }
+                    for c in s.choices: HorizontalLayout {
+                        spacing: 8px;
+                        height: 34px;
+                        Text { text: c.label; width: 170px; vertical-alignment: center; }
+                        ComboBox {
+                            width: 240px;
+                            model: c.options;
+                            current-index: c.index;
+                            accessible-label: c.label;
+                            selected => { DspUi.choice(c.key, self.current-index); }
+                        }
+                    }
+                    for n in s.nums: Param { p: n; }
+                }
+            }
+        }
+    }
+}

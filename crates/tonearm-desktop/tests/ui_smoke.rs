@@ -195,5 +195,61 @@ fn browse_play_and_queue() {
     settle();
     assert_eq!(w.get_queue().row_count(), 0);
     assert_eq!(w.get_np_title(), "");
+
+    // Sound page: every edit is applied and stored.
+    w.invoke_show_sound();
+    assert_eq!(w.get_page(), 7);
+    let g = w.global::<tonearm_desktop::DspUi>();
+    assert_eq!(g.get_bands().row_count(), 10);
+    let titles: Vec<String> = g
+        .get_sections()
+        .iter()
+        .map(|s| s.title.to_string())
+        .collect();
+    assert!(titles.contains(&"Compressor".to_owned()), "{titles:?}");
+    g.invoke_layout(3);
+    assert_eq!(g.get_bands().row_count(), 31);
+    g.invoke_band(0, 4.0);
+    g.invoke_num("speed".into(), 1.5);
+    g.invoke_flag("lim.on".into(), true);
+    g.invoke_choice("rg.mode".into(), 1);
+    g.invoke_peq_add();
+    g.invoke_peq_edit(0, "freq".into(), "250 Hz".into());
+    g.invoke_peq_edit(0, "gain".into(), "abc".into());
+    assert!(
+        w.get_status().contains("not a number"),
+        "{}",
+        w.get_status()
+    );
+    let s = core.dsp_state().unwrap();
+    assert_eq!(s.config.graphic.gains_db.len(), 31);
+    assert_eq!(s.config.graphic.gains_db[0], 4.0);
+    assert_eq!(s.speed, 1.5);
+    assert!(s.config.limiter.enabled);
+    assert_eq!(s.config.parametric.filters[0].freq_hz, 250.0);
+    assert!(!g.get_curve().is_empty());
+    g.invoke_save_profile_as("Mine".into());
+    assert!(g.get_profile_text().contains("Mine"));
+    g.invoke_num("tone.bass".into(), 3.0);
+    assert!(
+        g.get_profile_text().contains("modified"),
+        "{}",
+        g.get_profile_text()
+    );
+    let autoeq = dir.path().join("ParametricEQ.txt");
+    std::fs::write(
+        &autoeq,
+        "Preamp: -4 dB\nFilter 1: ON PK Fc 100 Hz Gain 3 dB Q 1\n",
+    )
+    .unwrap();
+    g.invoke_import_autoeq(autoeq.to_string_lossy().as_ref().into());
+    assert!(
+        w.get_status().contains("Imported 1 filters"),
+        "{}",
+        w.get_status()
+    );
+    assert_eq!(g.get_peq().row_count(), 1);
+    g.invoke_reset();
+    assert_eq!(g.get_peq().row_count(), 0);
     core.shutdown();
 }

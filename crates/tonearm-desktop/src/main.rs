@@ -6,16 +6,21 @@ use std::sync::Arc;
 use tonearm_app::{AppConfig, AppCore, PlayerOptions};
 use tonearm_playback::output::{NullOutput, Output};
 
-fn open_output() -> (Box<dyn Output>, Option<String>) {
-    match tonearm_playback::output::CpalOutput::open_default() {
+/// The output device (with the stored output format), its name, and a
+/// warning when there is none.
+fn open_output(data_dir: &std::path::Path) -> (Box<dyn Output>, Option<String>, Option<String>) {
+    let format = tonearm_app::stored_output_format(data_dir);
+    match tonearm_playback::output::CpalOutput::open_with(&format) {
         Ok(o) => {
             tracing::info!(device = %o.device_name(), rate = o.sample_rate(), "audio output");
-            (Box::new(o), None)
+            let name = o.device_name();
+            (Box::new(o), Some(name), None)
         }
         Err(e) => {
             tracing::warn!(error = %e, "no audio device; playing silently");
             (
                 Box::new(NullOutput::new(48_000)),
+                None,
                 Some(format!("No audio device ({e}); playing silently")),
             )
         }
@@ -82,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let (output, warning) = open_output();
+    let (output, device, warning) = open_output(&data_dir);
     let core = Arc::new(AppCore::open(
         AppConfig {
             data_dir,
@@ -90,6 +95,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         output,
     )?);
+    // Sound settings are kept per output device.
+    if let Some(name) = device
+        && let Err(e) = core.set_dsp_output(&format!("cpal:{name}"), &name)
+    {
+        tracing::warn!(error = %e, "sound settings not applied");
+    }
     for f in &add_folders {
         core.add_music_folder(f)?;
     }

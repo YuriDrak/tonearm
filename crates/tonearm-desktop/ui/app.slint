@@ -2,6 +2,9 @@
 // out views and forwards user actions as callbacks.
 
 import { Button, LineEdit, ListView, Slider, Palette, ScrollView, ComboBox } from "std-widgets.slint";
+import { DspPage, DspUi, DspSection, FlagParam, ChoiceParam, NumParam, BandRow, PeqRow } from "dsp.slint";
+
+export { DspUi, DspSection, FlagParam, ChoiceParam, NumParam, BandRow, PeqRow }
 
 export struct AlbumRow { id: int, title: string, artist: string, detail: string, art: image }
 export struct ArtistRow { id: int, name: string, detail: string }
@@ -49,7 +52,8 @@ export component AppWindow inherits Window {
     min-height: 420px;
     background: Palette.background;
 
-    // 0 albums, 1 artists, 2 tracks (list in `tracks`), 3 queue, 4 folders, 5 devices
+    // 0 albums, 1 artists, 2 tracks (list in `tracks`), 3 queue, 4 folders,
+    // 5 devices, 6 playlists, 7 sound
     in-out property <int> page: 0;
     in property <[AlbumRow]> albums;
     in property <[ArtistRow]> artists;
@@ -121,6 +125,7 @@ export component AppWindow inherits Window {
     callback delete-playlist(int);
     callback save-queue-playlist(string);
     callback show-devices();
+    callback show-sound();
     callback allow-pairing();
     callback pair-device(string, string);
     callback control-device(string);
@@ -151,6 +156,7 @@ export component AppWindow inherits Window {
                     NavItem { text: "Queue (" + root.queue.length + ")"; selected: root.page == 3; clicked => { root.show-queue(); } }
                     NavItem { text: "Sources"; selected: root.page == 4; clicked => { root.show-folders(); } }
                     NavItem { text: "Devices"; selected: root.page == 5; clicked => { root.show-devices(); } }
+                    NavItem { text: "Sound"; selected: root.page == 7; clicked => { root.show-sound(); } }
                     Rectangle { vertical-stretch: 1; }
                     Text {
                         text: root.status;
@@ -347,6 +353,7 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
+                if root.page == 7: DspPage { }
                 if root.page == 5: VerticalLayout {
                     padding: 16px;
                     spacing: 10px;

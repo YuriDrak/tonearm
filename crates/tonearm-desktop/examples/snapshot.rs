@@ -155,6 +155,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     w.invoke_show_devices();
     w.invoke_allow_pairing();
     render(&window, &out.join("7-devices.png"));
+    core.set_dsp_output("cpal:Speakers", "Speakers")?;
+    w.invoke_show_sound();
+    {
+        use slint::ComponentHandle;
+        let g = w.global::<tonearm_desktop::DspUi>();
+        g.invoke_preset(1);
+        g.invoke_peq_add();
+        g.invoke_flag("comp.on".into(), true);
+        g.invoke_save_profile_as("Warm".into());
+    }
+    render(&window, &out.join("8-sound.png"));
     core.shutdown();
     Ok(())
 }
