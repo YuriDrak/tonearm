@@ -182,3 +182,99 @@ fn jellyfin_source_stores_a_token_not_the_password() {
     );
     core.shutdown();
 }
+
+#[test]
+fn plex_audiobookshelf_and_kodi_through_the_app() {
+    use std::sync::Arc;
+    use tonearm_app::resolve::{LibraryResolver, Resolver, new_item};
+    use tonearm_app::sources::{AppOpener, SecretStore};
+    use tonearm_playback::MediaOpener;
+    use tonearm_playback::decode::Decoder;
+    use tonearm_testkit::servers;
+
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("srv/one.flac");
+    write_audio(&f, &Audio::secs(0.4)).unwrap();
+    let song = FakeSong {
+        id: "100".into(),
+        title: "One".into(),
+        artist: "Who".into(),
+        album: "What".into(),
+        album_id: "w".into(),
+        track: 1,
+        duration_s: 1,
+        folder: "1".into(),
+        file: f,
+    };
+    let plex = servers::plex(vec![song.clone()]);
+    let abs = servers::audiobookshelf(vec![song.clone()], "ann", "pw");
+    let kodi = servers::kodi(vec![song], "kodi", "kpw", 13);
+    let core = AppCore::open(
+        AppConfig {
+            data_dir: dir.path().join("data"),
+            player: PlayerOptions::default(),
+        },
+        Box::new(tonearm_playback::output::NullOutput::new(44_100)),
+    )
+    .unwrap();
+    let cases = [
+        (
+            ProviderKind::Plex,
+            serde_json::json!({"base_url": plex.base_url}),
+            servers::PLEX_TOKEN,
+            "Plex Media Server",
+        ),
+        (
+            ProviderKind::Audiobookshelf,
+            serde_json::json!({"base_url": abs.base_url, "username": "ann"}),
+            "pw",
+            "Audiobookshelf",
+        ),
+        (
+            ProviderKind::Kodi,
+            serde_json::json!({"base_url": kodi.base_url, "username": "kodi"}),
+            "kpw",
+            "Kodi",
+        ),
+    ];
+
+    for (kind, cfg, secret, about_prefix) in cases {
+        let (id, about) = core.add_source(kind, "S", cfg, Some(secret)).unwrap();
+        assert!(about.starts_with(about_prefix), "{about}");
+        assert_eq!(
+            core.sync_source(id, true, &Default::default(), &mut |_| {})
+                .unwrap()
+                .added,
+            1,
+            "{kind}"
+        );
+        let p = core.library().get_provider(id).unwrap();
+        let filter = LibraryFilter {
+            providers: vec![id],
+            ..Default::default()
+        };
+        let t = core
+            .library()
+            .tracks(&filter, TrackSort::Title, SortOrder::Asc, Page::new(0, 1))
+            .unwrap()
+            .remove(0);
+        // Resolve and decode exactly as the player does.
+        let resolver = LibraryResolver::with_secrets(
+            core.library().clone(),
+            Arc::new(SecretStore::open(dir.path().join("data/secrets.json"))),
+        );
+        let r = resolver
+            .resolve(&new_item(&p, &t).media)
+            .unwrap_or_else(|| panic!("{kind}: unresolvable"));
+        let mut d = Decoder::open(
+            AppOpener::default().open(&r.locator).unwrap(),
+            r.extension.as_deref(),
+            44_100,
+        )
+        .unwrap();
+        let mut buf = vec![0f32; 2048];
+        assert!(d.read(&mut buf).unwrap() > 0, "{kind}: decodes");
+    }
+
+    core.shutdown();
+}

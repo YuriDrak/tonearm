@@ -12,8 +12,11 @@ use tonearm_library::Database;
 use tonearm_playback::MediaOpener;
 use tonearm_playback::symphonia::core::io::MediaSource;
 use tonearm_sources::CancelFlag;
+use tonearm_sources::audiobookshelf::{self, AbsConfig, AbsError};
 use tonearm_sources::http::{Client, RangeReader};
 use tonearm_sources::jellyfin::{self, Flavor, JellyfinConfig, JellyfinError};
+use tonearm_sources::kodi::{self, KodiConfig, KodiError};
+use tonearm_sources::plex::{self, PlexConfig, PlexError};
 use tonearm_sources::subsonic::{self, SubsonicConfig, SubsonicError};
 use tonearm_sources::sync::{Progress, SyncMode, SyncReport};
 
@@ -115,6 +118,27 @@ impl From<JellyfinError> for SourceError {
     }
 }
 
+macro_rules! source_error_from {
+    ($t:ty, auth: $($auth:pat_param)|+, http: $http:pat_param, config: $config:pat_param, old: $old:pat_param) => {
+        impl From<$t> for SourceError {
+            fn from(e: $t) -> Self {
+                #[allow(unreachable_patterns)]
+                let kind = match &e {
+                    $($auth)|+ => SourceErrorKind::Auth,
+                    $http => SourceErrorKind::Unreachable,
+                    $config => SourceErrorKind::Config,
+                    $old => SourceErrorKind::TooOld,
+                    _ => SourceErrorKind::Other,
+                };
+                SourceError::new(kind, e.to_string())
+            }
+        }
+    };
+}
+source_error_from!(PlexError, auth: PlexError::Auth, http: PlexError::Http(_), config: PlexError::Config(_), old: PlexError::Auth);
+source_error_from!(AbsError, auth: AbsError::Auth, http: AbsError::Http(_), config: AbsError::Config(_), old: AbsError::Auth);
+source_error_from!(KodiError, auth: KodiError::Auth, http: KodiError::Http(_), config: KodiError::Config(_), old: KodiError::TooOld(_));
+
 impl From<tonearm_sources::local::LocalError> for SourceError {
     fn from(e: tonearm_sources::local::LocalError) -> Self {
         SourceError::new(SourceErrorKind::Other, e.to_string())
@@ -199,6 +223,42 @@ pub fn prepare(
                 about: format!("{} {} ({})", info.product, info.version, info.name),
             })
         }
+        ProviderKind::Plex => {
+            let mut cfg = PlexConfig::from_json(&config)?;
+            if cfg.client_id.is_empty() {
+                cfg.client_id = random_id();
+            }
+            let token = need_secret(secret)?;
+            let info = plex::identity(&Client::default(), &cfg, token)?;
+            if cfg.server_name.is_empty() {
+                cfg.server_name = info.machine_id.clone();
+            }
+            Ok(Prepared {
+                config: serde_json::to_value(&cfg).unwrap_or_default(),
+                secret: Some(token.to_owned()),
+                about: format!("Plex Media Server {}", info.version),
+            })
+        }
+        ProviderKind::Audiobookshelf => {
+            let cfg = AbsConfig::from_json(&config)?;
+            let client = Client::default();
+            let version = audiobookshelf::status(&client, &cfg)?;
+            let token = audiobookshelf::login(&client, &cfg, need_secret(secret)?)?;
+            Ok(Prepared {
+                config,
+                secret: Some(token),
+                about: format!("Audiobookshelf {version}"),
+            })
+        }
+        ProviderKind::Kodi => {
+            let cfg = KodiConfig::from_json(&config)?;
+            let v = kodi::version(&Client::default(), &cfg, secret)?;
+            Ok(Prepared {
+                config,
+                secret: secret.map(str::to_owned),
+                about: format!("Kodi (JSON-RPC {v})"),
+            })
+        }
         other => Err(unsupported(other)),
     }
 }
@@ -247,6 +307,23 @@ pub fn sync(
             cancel,
             progress,
         )?),
+        ProviderKind::Plex => Ok(plex::sync(
+            db,
+            provider,
+            need_secret(secret)?,
+            mode,
+            cancel,
+            progress,
+        )?),
+        ProviderKind::Audiobookshelf => Ok(audiobookshelf::sync(
+            db,
+            provider,
+            need_secret(secret)?,
+            mode,
+            cancel,
+            progress,
+        )?),
+        ProviderKind::Kodi => Ok(kodi::sync(db, provider, secret, mode, cancel, progress)?),
         other => Err(unsupported(other)),
     }
 }
@@ -261,6 +338,18 @@ pub fn stream_locator(provider: &Provider, secret: Option<&str>, track: &Track) 
         ProviderKind::Jellyfin | ProviderKind::Emby => {
             let cfg = JellyfinConfig::from_json(&provider.config).ok()?;
             Some(jellyfin::stream_url(&cfg, secret?, &track.remote_id))
+        }
+        ProviderKind::Plex => {
+            let cfg = PlexConfig::from_json(&provider.config).ok()?;
+            Some(plex::stream_url(&cfg, secret?, track.path.as_deref()?))
+        }
+        ProviderKind::Audiobookshelf => {
+            let cfg = AbsConfig::from_json(&provider.config).ok()?;
+            audiobookshelf::stream_url(&cfg, secret?, &track.remote_id)
+        }
+        ProviderKind::Kodi => {
+            let cfg = KodiConfig::from_json(&provider.config).ok()?;
+            kodi::stream_url(&cfg, secret, track.path.as_deref()?)
         }
         _ => None,
     }

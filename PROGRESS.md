@@ -48,8 +48,8 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 |---|---|
 | verified | 0 |
 | done | 10 |
-| partial | 29 |
-| not started | 116 |
+| partial | 32 |
+| not started | 113 |
 
 Done features so far: the remote protocol (R1–R7) and the hub extension (R11). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
@@ -69,9 +69,9 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | A01.8 | Subsonic / OpenSubsonic / Navidrome | 7 | done | Token/legacy auth, API >= 1.13 check, search3 fast sync per music folder, compatibility mode, OpenSubsonic fields, download/stream with optional transcoding. Verified against the owner's Navidrome 0.64.2 (10 tracks synced, 4 played via stored credentials). Missing: playlists, scrobbling, extra metadata fetch |
 | A01.9 | Jellyfin (incl. Quick Connect) | 7 | partial | Login, Quick Connect API, music/audiobook views with exclusions, sync, streams; fake-server tests. Missing: Quick Connect in the UI, playlists, progress reporting; not run against a real server |
 | A01.10 | Emby | 7 | partial | Same module as Jellyfin (Emby header and listing path); fake-server tests; not run against a real server |
-| A01.11 | Plex (web auth, Home, Full sync) | 7 | not started | |
-| A01.12 | Kodi | 7 | not started | |
-| A01.13 | Audiobookshelf | 7 | not started | |
+| A01.11 | Plex (web auth, Home, Full sync) | 7 | partial | Token auth, plex.tv PIN sign-in and server list (API), music sections, paged tracks, part streams; fake-server tests. Missing: PIN flow and Home users in the UI, favorites-as-rating, Full sync extras; not run against a real server |
+| A01.12 | Kodi | 7 | partial | JSON-RPC (Kodi 19+ check), paged AudioLibrary.GetSongs, /vfs/ streams with Basic auth; fake-server tests. Missing: Zeroconf discovery, prefer song thumbnail; not run against a real server |
+| A01.13 | Audiobookshelf | 7 | partial | Login token, book libraries as audiobooks (authors as artists, narrators as performers, one track per audio file), streams, progress report API; fake-server tests. Missing: progress sync wired to playback, playlists; not run against a real server |
 | A01.14 | Sync engine: full/differential, triggers, checkpointing | 2, 7 | partial | Local: differential vs full, resumable batches, removals, pruning, sync state and report. Shared Ingest (batched upserts, removals only after complete listings) used by network providers. Triggers/scheduling pending |
 | A01.15 | Provider playlists: import and sync modes | 4, 7 | not started | |
 | A01.16 | Global filter (providers, libraries, playable-only, offline-only) | 1, 8 | partial | Provider, media-kind and favourites filters done; offline/playable filters wait for slice 8 |

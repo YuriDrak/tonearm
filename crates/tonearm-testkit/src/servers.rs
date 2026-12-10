@@ -448,3 +448,235 @@ pub fn jellyfin(
         }
     })
 }
+
+// ---- Plex (server and plex.tv on one fake) ---------------------------------
+
+pub const PLEX_TOKEN: &str = "plex-tok";
+
+/// A Plex server (sections = song folders) that also answers plex.tv's PIN
+/// and resources endpoints, so the sign-in flow can be tested.
+pub fn plex(songs: Vec<FakeSong>) -> HttpFake {
+    let polls = Arc::new(Mutex::new(0u32));
+    let self_url: Arc<Mutex<String>> = Arc::default();
+    let fake_url = self_url.clone();
+    let fake = HttpFake::start(move |method, path, q, h, _b| {
+        let authed = h.get("x-plex-token").map(String::as_str) == Some(PLEX_TOKEN)
+            || q.get("X-Plex-Token").map(String::as_str) == Some(PLEX_TOKEN);
+        let has_client = h.contains_key("x-plex-client-identifier");
+        match (method, path) {
+            ("POST", "/api/v2/pins") if has_client => {
+                Reply::Json(201, json!({"id": 4242, "code": "ABCD"}))
+            }
+            ("GET", "/api/v2/pins/4242") => {
+                let mut p = polls.lock().unwrap();
+                *p += 1;
+                let token = if *p >= 2 {
+                    json!(PLEX_TOKEN)
+                } else {
+                    Value::Null
+                };
+                Reply::Json(200, json!({"id": 4242, "code": "ABCD", "authToken": token}))
+            }
+            ("GET", "/api/v2/resources") if authed => Reply::Json(
+                200,
+                json!([
+                    {"name": "Phone", "provides": "client,player", "connections": []},
+                    {"name": "Fake PMS", "clientIdentifier": "pms-1", "provides": "server",
+                     "accessToken": PLEX_TOKEN,
+                     "connections": [{"uri": "https://remote.example:32400", "local": false},
+                                     {"uri": *self_url.lock().unwrap(), "local": true}]}
+                ]),
+            ),
+            ("GET", "/identity") => Reply::Json(
+                200,
+                json!({"MediaContainer": {"machineIdentifier": "pms-1", "version": "1.40.0"}}),
+            ),
+            _ if !authed => Reply::Json(401, json!({})),
+            ("GET", "/library/sections") => {
+                let mut folders: Vec<&str> = songs.iter().map(|s| s.folder.as_str()).collect();
+                folders.sort();
+                folders.dedup();
+                let mut dirs: Vec<Value> = folders
+                    .iter()
+                    .map(|f| json!({"key": f, "title": format!("Music {f}"), "type": "artist"}))
+                    .collect();
+                dirs.push(json!({"key": "99", "title": "Movies", "type": "movie"}));
+                Reply::Json(
+                    200,
+                    json!({"MediaContainer": {"size": dirs.len(), "Directory": dirs}}),
+                )
+            }
+            ("GET", p) if p.starts_with("/library/sections/") && p.ends_with("/all") => {
+                let key = &p["/library/sections/".len()..p.len() - "/all".len()];
+                let start: usize = q
+                    .get("X-Plex-Container-Start")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let size: usize = q
+                    .get("X-Plex-Container-Size")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(50);
+                let all: Vec<&FakeSong> = songs.iter().filter(|s| s.folder == key).collect();
+                let md: Vec<Value> = all
+                    .iter()
+                    .skip(start)
+                    .take(size)
+                    .map(|s| {
+                        json!({"ratingKey": s.id, "type": "track", "title": s.title, "parentTitle": s.album,
+                               "parentRatingKey": s.album_id, "grandparentTitle": s.artist, "index": s.track,
+                               "parentIndex": 1, "parentYear": 2019, "duration": s.duration_s * 1000,
+                               "addedAt": 1_700_000_000, "Genre": [{"tag": "Test"}],
+                               "Media": [{"container": "flac", "audioCodec": "flac", "bitrate": 900,
+                                          "Part": [{"key": format!("/library/parts/{}/file.flac", s.id), "size": 1000}]}]})
+                    })
+                    .collect();
+                Reply::Json(
+                    200,
+                    json!({"MediaContainer": {"size": md.len(), "totalSize": all.len(), "Metadata": md}}),
+                )
+            }
+            ("GET", p) if p.starts_with("/library/parts/") => {
+                let id = p["/library/parts/".len()..].split('/').next().unwrap_or("");
+                match songs.iter().find(|s| s.id == id) {
+                    Some(s) => Reply::File(s.file.clone()),
+                    None => Reply::Json(404, json!({})),
+                }
+            }
+            _ => Reply::Json(404, json!({})),
+        }
+    });
+    *fake_url.lock().unwrap() = fake.base_url.clone();
+    fake
+}
+
+// ---- Audiobookshelf ----------------------------------------------------------
+
+/// An Audiobookshelf server: each song folder is one book, its songs the audio files.
+pub fn audiobookshelf(songs: Vec<FakeSong>, user: &str, password: &str) -> HttpFake {
+    let (user, password) = (user.to_owned(), password.to_owned());
+    HttpFake::start(move |method, path, q, h, body| {
+        let authed = h.get("authorization").map(String::as_str) == Some("Bearer abs-tok")
+            || q.get("token").map(String::as_str) == Some("abs-tok");
+        match (method, path) {
+            ("GET", "/status") => {
+                Reply::Json(200, json!({"isInit": true, "serverVersion": "2.17.0"}))
+            }
+            ("POST", "/login") => {
+                let b: Value = serde_json::from_str(body).unwrap_or_default();
+                if b["username"] == json!(user) && b["password"] == json!(password) {
+                    Reply::Json(
+                        200,
+                        json!({"user": {"id": "u1", "username": user, "token": "abs-tok"}}),
+                    )
+                } else {
+                    Reply::Text(401, "Unauthorized".into(), "text/plain")
+                }
+            }
+            _ if !authed => Reply::Text(401, "Unauthorized".into(), "text/plain"),
+            ("GET", "/api/libraries") => Reply::Json(
+                200,
+                json!({"libraries": [{"id": "lib-books", "name": "Books", "mediaType": "book"},
+                                     {"id": "lib-pods", "name": "Podcasts", "mediaType": "podcast"}]}),
+            ),
+            ("GET", "/api/libraries/lib-books/items") => {
+                let mut books: Vec<&str> = songs.iter().map(|s| s.folder.as_str()).collect();
+                books.sort();
+                books.dedup();
+                let results: Vec<Value> = books
+                    .iter()
+                    .map(|b| {
+                        let files: Vec<Value> = songs
+                            .iter()
+                            .filter(|s| s.folder == *b)
+                            .map(|s| json!({"ino": s.id, "index": s.track, "duration": s.duration_s,
+                                            "metadata": {"filename": format!("{}.flac", s.title), "ext": ".flac", "size": 1000}}))
+                            .collect();
+                        let first = songs.iter().find(|s| s.folder == *b).expect("book has files");
+                        json!({"id": format!("book-{b}"), "addedAt": 1_700_000_000_000i64, "mediaType": "book",
+                               "media": {"metadata": {"title": first.album, "authors": [{"id": "au", "name": first.artist}],
+                                                      "narrators": ["Reader"], "genres": ["Fiction"], "publishedYear": "2001"},
+                                         "audioFiles": files}})
+                    })
+                    .collect();
+                Reply::Json(
+                    200,
+                    json!({"results": results, "total": results.len(), "limit": 100, "page": 0}),
+                )
+            }
+            ("GET", p) if p.starts_with("/api/items/") && p.contains("/file/") => {
+                let ino = p.rsplit('/').next().unwrap_or("");
+                match songs.iter().find(|s| s.id == ino) {
+                    Some(s) => Reply::File(s.file.clone()),
+                    None => Reply::Json(404, json!({})),
+                }
+            }
+            ("PATCH", p) if p.starts_with("/api/me/progress/") => Reply::Json(200, json!({})),
+            _ => Reply::Json(404, json!({})),
+        }
+    })
+}
+
+// ---- Kodi ------------------------------------------------------------------------
+
+/// Kodi's JSON-RPC and `/vfs/` with HTTP Basic `user:password`.
+pub fn kodi(songs: Vec<FakeSong>, user: &str, password: &str, api_major: u64) -> HttpFake {
+    let expected = format!(
+        "Basic {}",
+        data_encoding::BASE64.encode(format!("{user}:{password}").as_bytes())
+    );
+    HttpFake::start(move |method, path, _q, h, body| {
+        if h.get("authorization") != Some(&expected) {
+            return Reply::Text(401, "Unauthorized".into(), "text/plain");
+        }
+        match (method, path) {
+            ("POST", "/jsonrpc") => {
+                let req: Value = serde_json::from_str(body).unwrap_or_default();
+                let result = match req["method"].as_str() {
+                    Some("JSONRPC.Version") => {
+                        json!({"version": {"major": api_major, "minor": 0, "patch": 0}})
+                    }
+                    Some("AudioLibrary.GetSongs") => {
+                        let start = req
+                            .pointer("/params/limits/start")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        let end = req
+                            .pointer("/params/limits/end")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(50) as usize;
+                        let list: Vec<Value> = songs
+                            .iter()
+                            .enumerate()
+                            .skip(start)
+                            .take(end.saturating_sub(start))
+                            .map(|(i, s)| json!({"songid": i + 1, "label": s.title, "title": s.title,
+                                                  "artist": [s.artist], "albumartist": [s.artist], "album": s.album,
+                                                  "albumid": 7, "track": s.track, "disc": 1, "duration": s.duration_s,
+                                                  "year": 2018, "genre": ["Test"], "file": s.file.to_string_lossy(),
+                                                  "dateadded": "2024-01-01 10:00:00"}))
+                            .collect();
+                        json!({"songs": list, "limits": {"start": start, "end": start + list.len(), "total": songs.len()}})
+                    }
+                    _ => {
+                        return Reply::Json(
+                            200,
+                            json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found."}}),
+                        );
+                    }
+                };
+                Reply::Json(200, json!({"jsonrpc": "2.0", "id": 1, "result": result}))
+            }
+            ("GET", p) if p.starts_with("/vfs/") => {
+                let file: String = url::form_urlencoded::parse(format!("f={}", &p[5..]).as_bytes())
+                    .next()
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                match songs.iter().find(|s| s.file.to_string_lossy() == file) {
+                    Some(s) => Reply::File(s.file.clone()),
+                    None => Reply::Text(404, "not found".into(), "text/plain"),
+                }
+            }
+            _ => Reply::Json(404, json!({})),
+        }
+    })
+}
