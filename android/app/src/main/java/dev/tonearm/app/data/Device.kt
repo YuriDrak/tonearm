@@ -78,7 +78,7 @@ class OutputWatcher(context: Context, private val core: Core, private val scope:
         val name = d.productName?.toString()?.takeIf { it.isNotBlank() }
         return when (d.type) {
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER ->
-                OutputRoute("bt:${d.address.ifBlank { name ?: "bluetooth" }}", name ?: "Bluetooth", OutputRoute.Kind.Bluetooth)
+                OutputRoute("bt:${address(d) ?: name ?: "bluetooth"}", name ?: "Bluetooth", OutputRoute.Kind.Bluetooth)
             AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY ->
                 OutputRoute("usb:${name ?: "usb"}", name ?: "USB audio", OutputRoute.Kind.Usb)
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_LINE_ANALOG ->
@@ -88,6 +88,10 @@ class OutputWatcher(context: Context, private val core: Core, private val scope:
             else -> null
         }
     }
+
+    /** The device's MAC address (API 28+), so two headphones keep separate settings. */
+    private fun address(d: AudioDeviceInfo): String? =
+        if (android.os.Build.VERSION.SDK_INT >= 28) d.address.takeIf { it.isNotBlank() } else null
 
     private fun update() {
         val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).mapNotNull(::routeOf)

@@ -40,12 +40,13 @@ class MainActivity : ComponentActivity() {
         setContent { TonearmRoot(app) }
     }
 
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     override fun onStart() {
         super.onStart()
         // Connecting a controller starts the playback service and its session.
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
-        future.addListener({ controller = runCatching { future.get() }.getOrNull() }, mainExecutor)
+        future.addListener({ controller = runCatching { future.get() }.getOrNull() }, androidx.core.content.ContextCompat.getMainExecutor(this))
     }
 
     override fun onStop() {

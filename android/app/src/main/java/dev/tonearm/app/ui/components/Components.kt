@@ -170,7 +170,7 @@ private fun androidx.compose.ui.semantics.SemanticsPropertyReceiver.contentDescr
 
 /** Skeleton rows in the shape of the final list. */
 @Composable
-fun SkeletonList(rows: Int = 8, cover: Boolean = true, modifier: Modifier = Modifier) {
+fun SkeletonList(modifier: Modifier = Modifier, rows: Int = 8, cover: Boolean = true) {
     val reduced = LocalReducedMotion.current
     val t = rememberInfiniteTransition(label = "skeleton")
     val a by t.animateFloat(0.5f, if (reduced) 0.5f else 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "a")

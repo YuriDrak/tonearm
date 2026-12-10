@@ -207,7 +207,7 @@ fun ServersRoute(actions: Actions, onBack: () -> Unit, onChanged: () -> Unit) {
 
     fun sync() {
         syncing = true
-        actions.fetch("Sync failed", { syncAll() }) { lines ->
+        actions.fetch("Sync failed", { syncAll() }, failed = { syncing = false }) { lines ->
             syncing = false
             actions.say(lines.lastOrNull() ?: "Nothing to sync")
             reload++
@@ -335,7 +335,7 @@ fun ServersRoute(actions: Actions, onBack: () -> Unit, onChanged: () -> Unit) {
         ModalBottomSheet(onDismissRequest = { adding = false }) {
             AddServerForm(
                 onAdd = { kind, name, url, user, pass, done ->
-                    actions.fetch("Couldn't add the server", { addSource(kind, name, url, user, pass) }) {
+                    actions.fetch("Couldn't add the server", { addSource(kind, name, url, user, pass) }, failed = done) {
                         done()
                         adding = false
                         actions.say("Added $it")

@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -298,7 +299,15 @@ fun NowPlayingScreen(
     val dismissPx = with(density) { 160.dp.toPx() }
 
     Surface(modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        // One art-coloured wash behind the cover; the art is the atmosphere.
+        val wash = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        val surface = MaterialTheme.colorScheme.surface
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(0f to wash, 0.65f to surface))
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+        ) {
             val wide = maxWidth > maxHeight && maxWidth >= 600.dp
             val content: @Composable (Modifier) -> Unit = { m ->
                 Column(m, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -493,6 +502,7 @@ fun QueueList(queue: List<QueueEntry>, cb: PlayerCallbacks, modifier: Modifier =
     var dragging by remember { mutableStateOf<String?>(null) }
     var dragY by remember { mutableFloatStateOf(0f) }
     var rowPx by remember { mutableIntStateOf(1) }
+    val latestQueue by rememberUpdatedState(queue)
     val list = rememberLazyListState(initialFirstVisibleItemIndex = queue.indexOfFirst { it.current }.coerceAtLeast(0))
     Column(modifier) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.lg), verticalAlignment = Alignment.CenterVertically) {
@@ -534,17 +544,17 @@ fun QueueList(queue: List<QueueEntry>, cb: PlayerCallbacks, modifier: Modifier =
                         onJump = { cb.send(Command.Jump(e.uid)) },
                         onMove = { to -> cb.send(Command.Move(e.uid, to.toUInt())) },
                         onRemove = { cb.send(Command.Remove(e.uid)) },
-                        handle = Modifier.pointerInput(e.uid) {
+                        handleModifier = Modifier.pointerInput(e.uid) {
                             rowPx = size.height.coerceAtLeast(1)
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { dragging = e.uid; dragY = 0f; haptics.pickUp() },
                                 onDragEnd = {
-                                    val from = queue.indexOfFirst { it.uid == e.uid }
+                                    val from = latestQueue.indexOfFirst { it.uid == e.uid }
                                     val to = order.indexOfFirst { it.uid == e.uid }
                                     if (from >= 0 && to >= 0 && from != to) cb.send(Command.Move(e.uid, to.toUInt()))
                                     dragging = null; dragY = 0f
                                 },
-                                onDragCancel = { dragging = null; dragY = 0f; order = queue },
+                                onDragCancel = { dragging = null; dragY = 0f; order = latestQueue },
                             ) { change, amount ->
                                 change.consume()
                                 dragY += amount.y
@@ -576,7 +586,7 @@ private fun QueueRow(
     onJump: () -> Unit,
     onMove: (Int) -> Unit,
     onRemove: () -> Unit,
-    handle: Modifier,
+    handleModifier: Modifier,
 ) {
     val bg = if (e.current) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
     Row(
@@ -606,7 +616,7 @@ private fun QueueRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Box(handle.size(56.dp), contentAlignment = Alignment.Center) {
+        Box(handleModifier.size(56.dp), contentAlignment = Alignment.Center) {
             Icon(TIcons.Drag, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

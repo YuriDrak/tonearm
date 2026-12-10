@@ -37,7 +37,12 @@ object PhoneMusic {
         val projection = arrayOf(MediaStore.Audio.Media.DATA)
         context.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection,
-            "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.IS_AUDIOBOOK} != 0",
+            // IS_AUDIOBOOK exists from Android 10; naming it earlier fails the query.
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.IS_AUDIOBOOK} != 0"
+            } else {
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+            },
             null, null,
         )?.use { c ->
             val col = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)

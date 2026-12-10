@@ -209,7 +209,7 @@ fun HomeScreen(rows: Loaded<HomeRows>, cb: LibraryCallbacks) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
             item("title") {
                 Text(
-                    "Listening room",
+                    "Home",
                     style = MaterialTheme.typography.headlineLarge,
                     modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.lg).semantics { heading() },
                 )

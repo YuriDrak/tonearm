@@ -132,11 +132,11 @@ class Actions(
         }
     }
 
-    fun <T> fetch(failure: String, block: suspend Core.() -> T, then: (T) -> Unit) {
+    fun <T> fetch(failure: String, block: suspend Core.() -> T, failed: () -> Unit = {}, then: (T) -> Unit) {
         scope.launch {
             withContext(Dispatchers.IO) { runCatching { core.block() } }
                 .onSuccess(then)
-                .onFailure { report("$failure: ${it.message ?: it}") }
+                .onFailure { report("$failure: ${it.message ?: it}"); failed() }
             player.refresh()
         }
     }

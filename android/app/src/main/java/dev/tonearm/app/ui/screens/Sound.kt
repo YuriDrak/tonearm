@@ -39,11 +39,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -286,12 +288,16 @@ fun CurveView(
     onRelease: (() -> Unit)? = null,
     description: String,
 ) {
-    val line = MaterialTheme.colorScheme.primary
-    val fill = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    // The Sound screens' one accent is tertiary (docs/android-ui.md §2).
+    val line = MaterialTheme.colorScheme.tertiary
+    val fill = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f)
     val grid = MaterialTheme.colorScheme.outlineVariant
-    val handleColor = MaterialTheme.colorScheme.primary
+    val handleColor = MaterialTheme.colorScheme.tertiary
     val handleRing = MaterialTheme.colorScheme.surface
     var dragging by remember { mutableStateOf<Int?>(null) }
+    // Gesture handlers outlive recompositions: always call the latest callbacks.
+    val drag by rememberUpdatedState(onDrag)
+    val release by rememberUpdatedState(onRelease)
     fun xOf(hz: Float, w: Float) = (ln(hz / 20f) / ln(1000f)) * w
     fun yOf(db: Float, h: Float) = h / 2 - (db / span) * (h / 2)
     Canvas(
@@ -305,15 +311,15 @@ fun CurveView(
                         fun nearest(x: Float): Int = handles.indices.minBy { abs(xOf(handles[it].first, size.width.toFloat()) - x) }
                         fun db(y: Float) = ((size.height / 2f - y) / (size.height / 2f) * span).coerceIn(-span, span)
                         detectDragGestures(
-                            onDragStart = { o -> dragging = nearest(o.x); onDrag(dragging!!, db(o.y)) },
-                            onDragEnd = { dragging = null; onRelease?.invoke() },
+                            onDragStart = { o -> dragging = nearest(o.x); drag?.invoke(dragging!!, db(o.y)) },
+                            onDragEnd = { dragging = null; release?.invoke() },
                             onDragCancel = { dragging = null },
-                        ) { change, _ -> dragging?.let { onDrag(it, db(change.position.y)) } }
+                        ) { change, _ -> dragging?.let { drag?.invoke(it, db(change.position.y)) } }
                     }.pointerInput(handles.size) {
                         detectTapGestures { o ->
                             val i = handles.indices.minBy { abs(xOf(handles[it].first, size.width.toFloat()) - o.x) }
-                            onDrag(i, ((size.height / 2f - o.y) / (size.height / 2f) * span).coerceIn(-span, span))
-                            onRelease?.invoke()
+                            drag?.invoke(i, ((size.height / 2f - o.y) / (size.height / 2f) * span).coerceIn(-span, span))
+                            release?.invoke()
                         }
                     }
                 } else {
@@ -586,7 +592,7 @@ private fun GraphicEqPage(s: DspState, model: SoundModel, onBack: (() -> Unit)?)
     fun setBand(i: Int, raw: Float) {
         var v = (Math.round(raw / r.bandGainDb.step.coerceAtLeast(0.1f)) * r.bandGainDb.step.coerceAtLeast(0.1f)).coerceIn(r.bandGainDb.min, r.bandGainDb.max)
         if (abs(v) < 0.4f) v = 0f
-        val old = g.gainsDb.getOrNull(i) ?: return
+        val old = model.current?.config?.graphic?.gainsDb?.getOrNull(i) ?: return
         if (v == old) return
         if (v == 0f || v == r.bandGainDb.min || v == r.bandGainDb.max) haptics.tick()
         focusBand = i
@@ -908,8 +914,8 @@ private fun ReplayGainPage(s: DspState, model: SoundModel, onBack: (() -> Unit)?
 @Composable
 private fun SpeedPage(s: DspState, model: SoundModel, onBack: (() -> Unit)?) {
     val r = model.ranges
-    var speed by remember(s.speed) { mutableStateOf(s.speed) }
-    var pitch by remember(s.pitch) { mutableStateOf(s.pitch) }
+    var speed by remember(s.speed) { mutableFloatStateOf(s.speed) }
+    var pitch by remember(s.pitch) { mutableFloatStateOf(s.pitch) }
     fun apply() = model.call("Couldn't change speed") { setPlaybackSpeed(speed, pitch) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
         item { PageTitle("Speed & pitch", onBack) }
