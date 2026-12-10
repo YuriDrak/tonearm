@@ -1,10 +1,17 @@
-//! Media sources (ARCHITECTURE.md §9).
+//! Media sources (ARCHITECTURE.md §9, spec A01).
 //!
-//! Slice 2 provides the local filesystem source. The async `Source` trait for
-//! network providers is introduced with them in slice 7; the local scan is a
-//! synchronous, cancellable job that the app runs on a blocking thread.
+//! * [`local`]: folders on this device.
+//! * Music servers: [`subsonic`] (Subsonic, OpenSubsonic, Navidrome, gonic…).
+//! * Shared pieces: [`http`] (requests, seekable range reader) and [`sync`]
+//!   (report, progress, batched ingest with removal of vanished items).
+//!
+//! Every sync is a synchronous, cancellable job that the app runs on a
+//! worker thread.
 
+pub mod http;
 pub mod local;
+pub mod subsonic;
+pub mod sync;
 
 /// Shared cancellation flag for long-running source jobs.
 pub type CancelFlag = std::sync::atomic::AtomicBool;

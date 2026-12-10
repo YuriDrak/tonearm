@@ -7,6 +7,8 @@
 //!
 //! The audio is a quiet sine so later slices can decode and check it.
 
+pub mod servers;
+
 use lofty::config::WriteOptions;
 use lofty::file::TaggedFileExt;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagExt, TagItem};

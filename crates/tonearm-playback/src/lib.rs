@@ -19,6 +19,8 @@ mod worker;
 pub use curves::{Curve, Transitions};
 pub use engine::{Engine, EngineConfig, EngineError, Event, PlayItem, PlayState, Stats};
 pub use render::EndReason;
+/// Re-exported so openers can implement `MediaSource` without a direct dependency.
+pub use symphonia;
 
 /// The engine always renders interleaved stereo.
 pub const CHANNELS: usize = 2;

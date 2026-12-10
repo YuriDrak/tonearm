@@ -29,7 +29,7 @@ use tonearm_library::{Database, LibraryError, SyncState};
 /// killed process loses little work.
 pub const BATCH: usize = 200;
 /// Per-file errors kept in a report (the count is always exact).
-pub const MAX_REPORTED_ERRORS: usize = 50;
+pub use crate::sync::MAX_REPORTED_ERRORS;
 
 /// One scanned folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,85 +65,7 @@ impl LocalConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SyncMode {
-    /// Re-read only new or changed files.
-    #[default]
-    Differential,
-    /// Re-read every file (long-press sync, A01 §5.1).
-    Full,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    Walking,
-    Reading,
-    Removing,
-    Finished,
-}
-
-/// Progress callback payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Progress {
-    pub phase: Phase,
-    pub files_found: usize,
-    pub files_processed: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SyncReport {
-    pub files_found: usize,
-    pub added: usize,
-    pub updated: usize,
-    pub unchanged: usize,
-    pub removed: usize,
-    pub skipped_short: usize,
-    pub failed: usize,
-    /// First [`MAX_REPORTED_ERRORS`] failures: (path, reason).
-    pub errors: Vec<(PathBuf, String)>,
-    /// Roots that could not be read; their tracks were kept.
-    pub unavailable_roots: Vec<PathBuf>,
-    pub pruned: usize,
-    pub cancelled: bool,
-}
-
-impl SyncReport {
-    fn fail(&mut self, path: &Path, reason: String) {
-        self.failed += 1;
-        if self.errors.len() < MAX_REPORTED_ERRORS {
-            self.errors.push((path.to_owned(), reason));
-        }
-    }
-
-    /// `ok`, `partial` (errors or unavailable roots) or `cancelled`.
-    pub fn result(&self) -> &'static str {
-        if self.cancelled {
-            "cancelled"
-        } else if self.failed > 0 || !self.unavailable_roots.is_empty() {
-            "partial"
-        } else {
-            "ok"
-        }
-    }
-
-    pub fn summary(&self) -> String {
-        format!(
-            "{} found, {} added, {} updated, {} unchanged, {} removed, {} failed, {} too short{}",
-            self.files_found,
-            self.added,
-            self.updated,
-            self.unchanged,
-            self.removed,
-            self.failed,
-            self.skipped_short,
-            if self.unavailable_roots.is_empty() {
-                String::new()
-            } else {
-                format!(", {} folder(s) unavailable", self.unavailable_roots.len())
-            }
-        )
-    }
-}
+pub use crate::sync::{Phase, Progress, SyncMode, SyncReport};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LocalError {

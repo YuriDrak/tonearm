@@ -25,7 +25,7 @@ use tonearm_core::TrackId;
 use tonearm_library::Database;
 use tonearm_playback::output::Output;
 use tonearm_playback::{
-    EndReason, Engine, EngineConfig, Event, FileOpener, PlayItem, PlayState, Transitions,
+    EndReason, Engine, EngineConfig, Event, MediaOpener, PlayItem, PlayState, Transitions,
 };
 use tonearm_remote::backend::{BackendEvent, PlayerBackend};
 use tonearm_remote::model::{
@@ -118,10 +118,10 @@ impl Player {
         output: Box<dyn Output>,
         db: Arc<Database>,
         resolver: Arc<dyn Resolver>,
+        opener: Arc<dyn MediaOpener>,
         opts: PlayerOptions,
     ) -> Result<Arc<Player>, tonearm_playback::EngineError> {
-        let (engine, engine_events) =
-            Engine::start(output, Arc::new(FileOpener), opts.engine.clone())?;
+        let (engine, engine_events) = Engine::start(output, opener, opts.engine.clone())?;
         let (events, _) = broadcast::channel(512);
         let rng = match opts.shuffle_seed {
             Some(s) => StdRng::seed_from_u64(s),

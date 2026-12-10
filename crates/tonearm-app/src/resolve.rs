@@ -71,11 +71,23 @@ pub trait Resolver: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct LibraryResolver {
     db: std::sync::Arc<Database>,
+    secrets: Option<std::sync::Arc<crate::sources::SecretStore>>,
 }
 
 impl LibraryResolver {
     pub fn new(db: std::sync::Arc<Database>) -> Self {
-        LibraryResolver { db }
+        LibraryResolver { db, secrets: None }
+    }
+
+    /// Also resolves tracks of remote providers, using their stored secrets.
+    pub fn with_secrets(
+        db: std::sync::Arc<Database>,
+        secrets: std::sync::Arc<crate::sources::SecretStore>,
+    ) -> Self {
+        LibraryResolver {
+            db,
+            secrets: Some(secrets),
+        }
     }
 }
 
@@ -97,11 +109,26 @@ impl Resolver for LibraryResolver {
             for p in providers.iter().filter(|p| {
                 kind_name(p.kind) == media.source.kind && server_key(p) == media.source.server
             }) {
-                if let Ok(Some(t)) = self.db.find_track(p.id, &media.id)
-                    && p.kind == ProviderKind::Local
-                    && let Some(r) = t.path.as_deref().and_then(|path| file(path, Some(t.id)))
-                {
-                    return Some(r);
+                let Ok(Some(t)) = self.db.find_track(p.id, &media.id) else {
+                    continue;
+                };
+                if p.kind == ProviderKind::Local {
+                    if let Some(r) = t.path.as_deref().and_then(|path| file(path, Some(t.id))) {
+                        return Some(r);
+                    }
+                    continue;
+                }
+                let secret = self
+                    .secrets
+                    .as_ref()
+                    .zip(p.secret_ref.as_deref())
+                    .and_then(|(s, key)| s.get(key));
+                if let Some(locator) = crate::sources::stream_locator(p, secret.as_deref(), &t) {
+                    return Some(Resolved {
+                        locator,
+                        extension: t.format.container.clone(),
+                        track: Some(t.id),
+                    });
                 }
             }
         }

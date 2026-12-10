@@ -13,6 +13,7 @@ pub mod player;
 pub mod queue;
 pub mod remote;
 pub mod resolve;
+pub mod sources;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,6 +73,7 @@ impl AppConfig {
 pub struct AppCore {
     db: Arc<Database>,
     player: Arc<Player>,
+    secrets: Arc<sources::SecretStore>,
     data_dir: PathBuf,
 }
 
@@ -94,11 +96,17 @@ impl AppCore {
             skip_s: db.setting(&settings::SKIP_THRESHOLD_S)?,
         };
         cfg.player.queues_retained = db.setting(&settings::QUEUES_RETAINED)?;
-        let resolver = Arc::new(LibraryResolver::new(db.clone()));
-        let player = Player::start(output, db.clone(), resolver, cfg.player)?;
+        std::fs::create_dir_all(&cfg.data_dir)?;
+        let secrets = Arc::new(sources::SecretStore::open(
+            cfg.data_dir.join("secrets.json"),
+        ));
+        let resolver = Arc::new(LibraryResolver::with_secrets(db.clone(), secrets.clone()));
+        let opener = Arc::new(sources::AppOpener::default());
+        let player = Player::start(output, db.clone(), resolver, opener, cfg.player)?;
         Ok(AppCore {
             db,
             player,
+            secrets,
             data_dir: cfg.data_dir,
         })
     }
@@ -180,6 +188,92 @@ impl AppCore {
             SyncMode::Differential
         };
         Ok(local::sync(&self.db, id, mode, cancel, progress)?)
+    }
+
+    // ---- media sources (A01) ------------------------------------------------
+
+    /// Tests and adds a source. `secret` is the password or token; it goes to
+    /// the secret store, never into the provider record.
+    pub fn add_source(
+        &self,
+        kind: ProviderKind,
+        name: &str,
+        config: serde_json::Value,
+        secret: Option<&str>,
+    ) -> Result<(ProviderId, String), sources::SourceError> {
+        let about = sources::test(kind, &config, secret)?;
+        let other = |e: tonearm_library::LibraryError| {
+            sources::SourceError::new(sources::SourceErrorKind::Other, e.to_string())
+        };
+        let p = self
+            .db
+            .create_provider(&NewProvider {
+                kind,
+                name: name.to_owned(),
+                config,
+                secret_ref: None,
+                flags: ProviderFlags::default(),
+            })
+            .map_err(other)?;
+        if let Some(secret) = secret {
+            let key = format!("provider-{}", p.id.0);
+            self.secrets.set(&key, secret);
+            let mut p = p.clone();
+            p.secret_ref = Some(key);
+            self.db.update_provider(&p).map_err(other)?;
+        }
+        Ok((p.id, about))
+    }
+
+    /// Removes a source, its tracks and its secret.
+    pub fn remove_source(&self, id: ProviderId) -> Result<()> {
+        let p = self.db.get_provider(id)?;
+        if let Some(key) = &p.secret_ref {
+            self.secrets.remove(key);
+        }
+        self.db.delete_provider(id)?;
+        self.db.prune_orphans()?;
+        Ok(())
+    }
+
+    /// Configured sources, in display order.
+    pub fn sources(&self) -> Result<Vec<tonearm_core::model::Provider>> {
+        Ok(self.db.providers()?)
+    }
+
+    /// Syncs one source (blocking; run it on a worker thread).
+    pub fn sync_source(
+        &self,
+        id: ProviderId,
+        full: bool,
+        cancel: &CancelFlag,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<SyncReport, sources::SourceError> {
+        let p = self.db.get_provider(id).map_err(|e| {
+            sources::SourceError::new(sources::SourceErrorKind::Other, e.to_string())
+        })?;
+        let secret = p.secret_ref.as_deref().and_then(|k| self.secrets.get(k));
+        sources::sync(&self.db, &p, secret.as_deref(), full, cancel, progress)
+    }
+
+    /// Syncs every source; returns each one's outcome.
+    pub fn sync_all(
+        &self,
+        full: bool,
+        cancel: &CancelFlag,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Vec<(
+        tonearm_core::model::Provider,
+        Result<SyncReport, sources::SourceError>,
+    )> {
+        let providers = self.db.providers().unwrap_or_default();
+        providers
+            .into_iter()
+            .map(|p| {
+                let r = self.sync_source(p.id, full, cancel, progress);
+                (p, r)
+            })
+            .collect()
     }
 
     /// Queue items for library tracks (in the given order).
@@ -305,7 +399,7 @@ impl AppCore {
     /// Saves the current queue (play order) as a new playlist.
     pub fn save_queue_as_playlist(&self, name: &str) -> Result<i64> {
         let items = self.player.queue_items();
-        let resolver = LibraryResolver::new(self.db.clone());
+        let resolver = LibraryResolver::with_secrets(self.db.clone(), self.secrets.clone());
         let inputs: Vec<tonearm_library::EntryInput> = items
             .iter()
             .map(|i| tonearm_library::EntryInput {
