@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["smb"]
+# SMB 2/3 shares (pure-Rust client).
+smb = ["dep:smb", "dep:tokio", "dep:futures-util"]
+
 [dependencies]
 tonearm-core = { path = "../tonearm-core" }
 tonearm-library = { path = "../tonearm-library" }
@@ -21,6 +26,9 @@ md-5 = "0.10"
 rand = "0.8"
 data-encoding = "2.11"
 quick-xml = "0.37"
+smb = { version = "0.13", optional = true }
+tokio = { version = "1.54", features = ["rt-multi-thread"], optional = true }
+futures-util = { version = "0.3", optional = true }
 
 [dev-dependencies]
 tonearm-testkit = { path = "../tonearm-testkit" }

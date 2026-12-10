@@ -15,6 +15,8 @@ pub mod jellyfin;
 pub mod kodi;
 pub mod local;
 pub mod plex;
+#[cfg(feature = "smb")]
+pub mod smb;
 pub mod subsonic;
 pub mod sync;
 pub mod webdav;

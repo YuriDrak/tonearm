@@ -17,6 +17,7 @@ use tonearm_sources::http::{Client, RangeReader};
 use tonearm_sources::jellyfin::{self, Flavor, JellyfinConfig, JellyfinError};
 use tonearm_sources::kodi::{self, KodiConfig, KodiError};
 use tonearm_sources::plex::{self, PlexConfig, PlexError};
+use tonearm_sources::smb::{self, SmbConfig, SmbError};
 use tonearm_sources::subsonic::{self, SubsonicConfig, SubsonicError};
 use tonearm_sources::sync::{Progress, SyncMode, SyncReport};
 use tonearm_sources::webdav::{self, WebDavConfig, WebDavError};
@@ -139,6 +140,7 @@ macro_rules! source_error_from {
 source_error_from!(PlexError, auth: PlexError::Auth, http: PlexError::Http(_), config: PlexError::Config(_), old: PlexError::Auth);
 source_error_from!(AbsError, auth: AbsError::Auth, http: AbsError::Http(_), config: AbsError::Config(_), old: AbsError::Auth);
 source_error_from!(WebDavError, auth: WebDavError::Auth, http: WebDavError::Http(_), config: WebDavError::Config(_), old: WebDavError::Auth);
+source_error_from!(SmbError, auth: SmbError::Auth | SmbError::Anonymous, http: SmbError::Smb(_), config: SmbError::Config(_), old: SmbError::Auth);
 source_error_from!(KodiError, auth: KodiError::Auth, http: KodiError::Http(_), config: KodiError::Config(_), old: KodiError::TooOld(_));
 
 impl From<tonearm_sources::local::LocalError> for SourceError {
@@ -271,6 +273,15 @@ pub fn prepare(
                 about: format!("WebDAV folder with {n} entries"),
             })
         }
+        ProviderKind::Smb => {
+            let cfg = SmbConfig::from_json(&config)?;
+            let n = smb::test(&cfg, need_secret(secret)?)?;
+            Ok(Prepared {
+                config,
+                secret: secret.map(str::to_owned),
+                about: format!("SMB share \\\\{}\\{} ({n} entries)", cfg.host, cfg.share),
+            })
+        }
         other => Err(unsupported(other)),
     }
 }
@@ -337,6 +348,14 @@ pub fn sync(
         )?),
         ProviderKind::Kodi => Ok(kodi::sync(db, provider, secret, mode, cancel, progress)?),
         ProviderKind::Webdav => Ok(webdav::sync(db, provider, secret, mode, cancel, progress)?),
+        ProviderKind::Smb => Ok(smb::sync(
+            db,
+            provider,
+            need_secret(secret)?,
+            mode,
+            cancel,
+            progress,
+        )?),
         other => Err(unsupported(other)),
     }
 }
@@ -367,6 +386,10 @@ pub fn stream_locator(provider: &Provider, secret: Option<&str>, track: &Track) 
         ProviderKind::Webdav => {
             let cfg = WebDavConfig::from_json(&provider.config).ok()?;
             webdav::stream_url(&cfg, secret, &track.remote_id)
+        }
+        ProviderKind::Smb => {
+            let cfg = SmbConfig::from_json(&provider.config).ok()?;
+            Some(smb::locator(&cfg, secret?, &track.remote_id))
         }
         _ => None,
     }
@@ -409,8 +432,42 @@ impl MediaSource for HttpMedia {
     }
 }
 
+/// An SMB file as a symphonia source (same pattern as [`HttpMedia`]).
+struct SmbMedia(Mutex<smb::SmbReader>);
+
+impl Read for SmbMedia {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .read(buf)
+    }
+}
+
+impl Seek for SmbMedia {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .seek(pos)
+    }
+}
+
+impl MediaSource for SmbMedia {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        self.0.lock().ok().map(|r| r.len())
+    }
+}
+
 impl MediaOpener for AppOpener {
     fn open(&self, locator: &str) -> std::io::Result<Box<dyn MediaSource>> {
+        if locator.starts_with("smb://") {
+            let r = smb::open_locator(locator).map_err(std::io::Error::other)?;
+            return Ok(Box::new(SmbMedia(Mutex::new(r))));
+        }
         if locator.starts_with("http://") || locator.starts_with("https://") {
             let r = self.client.reader(locator).map_err(std::io::Error::other)?;
             Ok(Box::new(HttpMedia(Mutex::new(r))))
