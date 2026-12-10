@@ -7528,6 +7528,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tonearm-dsp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tonearm-testkit",
+]
+
+[[package]]
 name = "tonearm-ffi"
 version = "0.1.0"
 dependencies = [

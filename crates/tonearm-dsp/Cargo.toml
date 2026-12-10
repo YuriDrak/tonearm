@@ -1,0 +1,23 @@
+[package]
+name = "tonearm-dsp"
+description = "Real-time audio processing chain: ReplayGain, EQ, dynamics, spatial, limiter, skip silence, speed/pitch (spec A16)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Serialisable configuration (profiles stored by tonearm-library). Processing stays std-only.
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+tonearm-testkit = { path = "../tonearm-testkit" }
+serde_json = "1"
+
+[lints]
+workspace = true

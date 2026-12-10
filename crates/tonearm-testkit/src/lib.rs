@@ -419,3 +419,51 @@ mod tests {
         assert_eq!(crc16(b"123456789"), 0xFEE8); // CRC-16/UMTS (poly 0x8005, FLAC)
     }
 }
+
+/// Float test signals for DSP tests (interleaved, every channel identical).
+pub mod signal {
+    use std::f64::consts::PI;
+
+    /// Sine at `freq` Hz, amplitude `amp`.
+    pub fn sine(rate: u32, secs: f64, freq: f64, amp: f32, channels: usize) -> Vec<f32> {
+        let n = (f64::from(rate) * secs) as usize;
+        let mut v = Vec::with_capacity(n * channels);
+        for i in 0..n {
+            let s = amp * (2.0 * PI * freq * i as f64 / f64::from(rate)).sin() as f32;
+            v.extend(std::iter::repeat_n(s, channels));
+        }
+        v
+    }
+
+    /// Exponential (log) sweep from `f0` to `f1` Hz over `secs`.
+    pub fn sweep(rate: u32, secs: f64, f0: f64, f1: f64, amp: f32, channels: usize) -> Vec<f32> {
+        let n = (f64::from(rate) * secs) as usize;
+        let k = (f1 / f0).ln();
+        let mut v = Vec::with_capacity(n * channels);
+        for i in 0..n {
+            let t = i as f64 / f64::from(rate);
+            let phase = 2.0 * PI * f0 * secs / k * ((t / secs * k).exp() - 1.0);
+            let s = amp * phase.sin() as f32;
+            v.extend(std::iter::repeat_n(s, channels));
+        }
+        v
+    }
+
+    /// Instantaneous frequency of [`sweep`] at time `t`.
+    pub fn sweep_freq(secs: f64, f0: f64, f1: f64, t: f64) -> f64 {
+        f0 * ((f1 / f0).ln() * t / secs).exp()
+    }
+
+    /// Deterministic white noise in [−amp, amp].
+    pub fn noise(frames: usize, amp: f32, channels: usize, seed: u32) -> Vec<f32> {
+        let mut x = seed.max(1);
+        (0..frames * channels)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                amp * ((x as f32 / u32::MAX as f32) * 2.0 - 1.0)
+            })
+            .collect()
+    }
+}
