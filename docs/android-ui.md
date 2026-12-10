@@ -23,7 +23,7 @@ All values live in `android/app/src/main/java/dev/tonearm/app/ui/theme/`. Screen
 ### Colour
 
 - **Dynamic colour** on Android 12+ (`dynamicLight/DarkColorScheme`), on by default; a setting turns it off.
-- **Branded fallback** (Android 8–11, or dynamic off): generated from the seed *amber* `#B5651D` with our own OKLab tonal palette (`ArtPalette.scheme(seed, dark)`), tones chosen so every `on-*` pair is ≥ 4.5:1 (checked in a unit test).
+- **Branded fallback** (Android 8–11, or dynamic off): generated from the seed *amber* `#B5651D` with our own OKLab tonal palette (`Palette.roles(seed, dark)` in `ui/theme/Palette.kt`), tones chosen so every `on-*` pair is ≥ 4.5:1 (checked in a unit test).
 - **Now-playing colours from the art:** the cover is reduced to 24×24, the most populous vivid hue is the seed, and a full `ColorScheme` is derived with the same tonal function. Now Playing, the mini player and album headers wrap their content in that scheme, so contrast rules hold by construction. Colour changes animate with an effects spring (no overshoot).
 - **Surfaces carry hierarchy:** `surface` (page) → `surfaceContainerLow` (grouped content) → `surfaceContainer` (navigation, mini player) → `surfaceContainerHigh` (search field, chips, tiles) → `surfaceContainerHighest` (slider tracks). No dividers between rows; no shadows on cards. Elevation only for floating things (mini player, sheets, FAB).
 - `primary` only for the main action on a screen, the selection, active sliders and the played part of the groove. `tertiary` for the single accent of the Sound screens (the EQ curve). `error` with an icon and text, never colour alone.
@@ -62,7 +62,7 @@ One shape per kind of thing: albums are rounded squares, artists are 8-lobed sca
 
 ### Motion
 
-`MotionScheme.expressive()` through `MaterialExpressiveTheme` for browsing and Now Playing, `MotionScheme.standard()` for Sound and Settings. Spatial springs move, resize and morph; effects springs change colour and opacity. Speed follows size: fast for controls, default for sheets and panes, slow for the full-screen player. Under "Remove animations" (`ANIMATOR_DURATION_SCALE == 0`) every spatial animation snaps, the groove is flat, the cover does not breathe, and colour changes cross-fade.
+Expressive springs (damping 0.8, stiffness 380) for browsing and Now Playing, standard springs (0.9, 700) for Sound and Settings, from our own `MotionTokens` (`ui/theme/Theme.kt`): material3 1.4's `MotionScheme` is internal (§8). Spatial springs move, resize and morph; effects springs change colour and opacity. Speed follows size: fast for controls, default for sheets and panes, slow for the full-screen player. Under "Remove animations" (`ANIMATOR_DURATION_SCALE == 0`) every spatial animation snaps, the groove is flat, the cover does not breathe, and colour changes cross-fade.
 
 ### Haptics
 
@@ -152,15 +152,15 @@ Mini player (above the bar, every root screen) ⇄ Now Playing (full screen)
 
 | Topic | Options | Decision | Why |
 |---|---|---|---|
-| Material version | mobile-design-android: use the alpha track for Expressive components; material-3-expressive: don't upgrade dependencies as a side effect, fall back to the standard components with the shape and motion rules | **Stay on BOM 2025.09.01 (material3 1.4.0).** It has `MaterialExpressiveTheme`, `MotionScheme`, `ShortNavigationBar` and `WideNavigationRail`; it lacks `MaterialShapes`, `ButtonGroup`, `LoadingIndicator`, wavy progress and the floating toolbar (checked in the 1.4.0 AAR). Those five are built here: polar scallop shapes, a connected-chip group, a morphing scallop indicator, the groove seek bar | A 1.5 alpha would change under us; the missing pieces are small, and the signature (groove) would be custom anyway |
+| Material version | mobile-design-android: use the alpha track for Expressive components; material-3-expressive: don't upgrade dependencies as a side effect, fall back to the standard components with the shape and motion rules | **Stay on BOM 2025.09.01 (material3 1.4.0).** Its AAR contains `MaterialExpressiveTheme`, `MotionScheme`, `ShortNavigationBar` and `WideNavigationRail`, but the first build showed they are *internal* in the stable 1.4.0, and `MaterialShapes`, `ButtonGroup`, `LoadingIndicator`, wavy progress and the floating toolbar are absent. So: `MaterialTheme` with our own spring `MotionTokens` (the Expressive values), the stable `NavigationBar`/`NavigationRail`, polar scallop shapes, a morphing scallop loading indicator and the groove seek bar | A 1.5 alpha would change under us; the missing pieces are small, and the signature (groove) would be custom anyway |
 | `graphics-shapes` | material-3-expressive uses `RoundedPolygon`/`Morph` | **Not added.** Scallops are a polar function `r(θ) = R·(1 + d·cos(nθ))`, and morphs interpolate `n` and `d` | Covers our three shapes with ~40 lines and no dependency |
 | Icons | material-icons-extended (≈ 7 MB of sources, slow builds) vs Material Symbols vs a custom set | **A small custom set** (`ui/theme/Icons.kt`): 2 dp round-capped strokes on a 24 dp grid, drawn as `ImageVector`s | mobile-design and unslop: "one icon family"; the set is part of the identity and adds no dependency |
-| Navigation library | compose-navigation: type-safe Navigation Compose; adaptive-ui: `NavigationSuiteScaffold`, `ListDetailPaneScaffold` | **Own typed back stack** (`sealed interface Route`, saveable) with `PredictiveBackHandler`, plus our own bar/rail switch and two-pane layout | Fewer dependencies; the app has ~20 routes; predictive back and list-detail are still honoured |
+| Navigation library | compose-navigation: type-safe Navigation Compose; adaptive-ui: `NavigationSuiteScaffold`, `ListDetailPaneScaffold` | **Own typed back stack** (`sealed interface Route`, one stack per tab; the activity handles configuration changes itself, so stacks survive rotation and theme changes but not process death) with `PredictiveBackHandler`, plus our own bar/rail switch and two-pane layout | Fewer dependencies; the app has ~20 routes; predictive back and list-detail are still honoured |
 | Permissions | android-agent-skills: Accompanist Permissions | **Activity Result API** with an in-context rationale card | Accompanist permissions is experimental and adds a dependency; the platform API is enough |
 | Atmosphere | android-compose-design: gradients, blur, grain, glows; material-3-expressive and unslop: no frosted glass, glows or blur as surfaces | **Tonal surfaces only**, plus one art-coloured vertical wash behind the Now Playing cover | The art is the atmosphere; decoration that solves no problem is slop |
 | Bottom bar indicator | android-compose-design: restyle the stock pill; material-3-expressive: pill indicator is the M3E pattern | **Keep the M3E pill**, in `secondaryContainer`, with our icons and bold active label | Platform familiarity; identity lives in icons, type and the player |
 | Display face | material-3-expressive: Fraunces; android-compose-design: a distinctive bundled font | **System serif** for one title per screen, no bundled font | No font download; respects the user's system font scale and keeps the APK small |
-| Screenshot tests | android-design: `@PreviewTest`; brief: screenshot tests *or* adb screenshots | **adb screenshots** in `docs/screenshots/` from the owner's phone, plus previews | No new test plugin |
+| Screenshot tests | android-design: `@PreviewTest`; brief: screenshot tests *or* adb screenshots | **adb screenshots** in `docs/screenshots/` from the owner's phone, plus previews (`ui/Previews.kt`, `@ScreenPreviews` = light, dark, 200 % font, 320 dp) | No new test plugin. Added only `ui-tooling-preview` (and `ui-tooling` for debug builds) for `@Preview`, and JUnit for the palette's JVM test |
 | Baseline profiles | performance skill: add them | **Not now** | They need a macrobenchmark module and a device run; recorded as a follow-up |
 
 ## 9. Rules checklist (used for every screen)
@@ -182,4 +182,36 @@ Mini player (above the bar, every root screen) ⇄ Now Playing (full screen)
 
 ## 10. Critique pass
 
-(Filled in after the rebuild: findings from the unslop and visual-critique passes, and what was fixed.)
+Done on the code after the rebuild (2026-12-10), against §9 and the unslop and visual-critique skills. The phone was not connected, so this pass is on code, previews and lint, not on rendered pixels; the device pass is still open (below).
+
+**Found and fixed**
+
+| Finding | Fix |
+|---|---|
+| Home's title "Listening room" was the design direction's name leaking into the UI: cute, not useful | Title is "Home" |
+| Sound curve used `primary`, the same colour as every selected control, so the curve was not the screen's hero | Curve and handles use `tertiary`, the Sound screens' one accent |
+| Now Playing was a flat surface; §8 promised one art-coloured wash | `primaryContainer` (from the art scheme) fades into `surface` over the top two thirds |
+| Graphic EQ drag compared against the gains of the first composition (stale closure), so dragging a band back to its starting value was ignored | Gesture handlers use `rememberUpdatedState`; the comparison reads the model's current config |
+| Queue drag computed the source index from a stale queue | Same fix |
+| "Sync now" and "Connect and sync" stayed busy forever after a failure | `Actions.fetch` takes a failure callback; both reset |
+| Bluetooth route key used `AudioDeviceInfo.address` (API 28) on minSdk 26 | Address only on 28+, product name otherwise |
+| Phone-music scan named `IS_AUDIOBOOK` (API 29) in its query, which fails on Android 8–9 | Music-only selection before Android 10 |
+| `getMainExecutor` (API 28) and an un-opted Media3 unstable API in `MainActivity` (lint errors) | `ContextCompat.getMainExecutor`; `@OptIn(UnstableApi)` |
+| Material3 1.4's Expressive theme and motion scheme are internal | Own motion tokens; stable bar and rail (§8) |
+
+**Checked and holding**
+
+- Contrast: the palette test checks ten text/background pairs at 36 hues × 3 chromas × light/dark; all ≥ 4.5:1.
+- One filled button per screen (Play on detail pages, Play in Home's hero, the main action in sheets).
+- Targets: icon buttons and chips are ≥ 48 dp; the queue drag handle is 56 dp.
+- TalkBack: headings on titles; the groove seek bar and every Sound slider are adjustable with spoken values ("plus 3.0 decibels", "2 minutes 1 second of 5 minutes 37 seconds"); queue rows have Move up / Move down / Remove actions; the mini player reads as one "Now playing" node with separate buttons; error states are polite live regions.
+- Reduced motion: spatial springs snap, the groove is flat, the cover does not breathe, the loading scallop stands still.
+- Lint on the app's own code: no errors. The remaining lint errors are in the UniFFI-generated bindings (`java.lang.ref.Cleaner` API 33, `reachabilityFence` API 28); see the follow-ups.
+
+**Still open**
+
+- Device pass: install on the owner's phone, take `docs/screenshots/` (Home, Library, Album, Search, Now Playing, Queue, Sound hub, Graphic EQ, Servers, Devices, Settings; light and dark; 200 % font), and look at the art scheme on real covers.
+- `contentType` on mixed lazy lists; playlist covers with the `xs` "page" corner; the mini player in the art scheme; `CONFIRM`/`REJECT` haptics on profile save and import outcomes.
+- The player polls twice a second while the app is in the foreground, not only while the player is visible.
+- Baseline profiles (§8).
+- Generated bindings on Android 8–8.1: `reachabilityFence` needs API 28; either raise minSdk to 28 or ask UniFFI for a fallback.
