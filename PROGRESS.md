@@ -38,6 +38,19 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 3. **D9** Push to a GitHub remote so CI runs.
 4. `sudo apt install libfontconfig-dev` removes the local pkg-config shim (see Blockers).
 
+## Phase 2 — Android app (started 2026-12-10)
+
+Owner's choice: Kotlin + Jetpack Compose UI, Media3 playback service, UniFFI bindings (`tonearm-ffi`) to the Rust core. Build: `scripts/build-android.sh` (APK in `android/app/build/outputs/apk/`).
+
+| # | Item | Status |
+|---|---|---|
+| P2.1 | `tonearm-ffi`: library, playback, queue, sources (Navidrome/Jellyfin) and change callbacks over UniFFI; JNI hook giving cpal the app context (AAudio) | done (builds for arm64-v8a and x86_64) |
+| P2.2 | Gradle project `android/`: Compose UI (library, album, search, queue, servers, now-playing bar) | first version |
+| P2.3 | Media3 `MediaSessionService` with `CorePlayer` (SimpleBasePlayer facade): notification, lock screen, Bluetooth/headset controls | first version |
+| P2.4 | Remote control (pair with the hub and other devices) on Android | not started |
+| P2.5 | Local music on the phone (MediaStore / SAF) | not started |
+| P2.6 | Artwork, settings, audio focus policy, Android Auto (phase 3) | not started |
+
 ## Blockers
 
 | Since | Blocker | Workaround |

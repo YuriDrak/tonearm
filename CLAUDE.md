@@ -12,7 +12,10 @@ Guidance for Claude working on this repository (codename `tonearm`).
   Emby, `plex`, `audiobookshelf`, `kodi`, `webdav`, `smb`) are **parked**:
   keep them compiling and their tests passing, but do not extend them or
   expose them in the UI.
-- **Phases:** phase 1 = Linux desktop client. Android (phase 2), Android Auto
+- **Phases:** phase 1 = Linux desktop client (code-complete). **Phase 2
+  (Android) started 2026-12-10 at the owner's request**: Kotlin + Jetpack
+  Compose UI, Media3 playback service, UniFFI bindings (`tonearm-ffi`) to the
+  Rust core; the owner chose this over packaging the Slint UI. Android Auto
   (phase 3) and Windows (phase 4) are not started until the owner says so.
 - **Remote control:** peer-to-peer PROTOCOL.md v1 plus a hub role
   (PROTOCOL.md §16) served by `tonearmd` on the owner's Orange Pi.

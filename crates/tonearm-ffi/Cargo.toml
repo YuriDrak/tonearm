@@ -1,0 +1,45 @@
+[package]
+name = "tonearm-ffi"
+description = "UniFFI bindings of the core for the Android app (ARCHITECTURE.md §3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+tonearm-app = { path = "../tonearm-app" }
+tonearm-core = { path = "../tonearm-core" }
+tonearm-library = { path = "../tonearm-library" }
+tonearm-playback = { path = "../tonearm-playback" }
+uniffi = "0.33"
+tonearm-remote = { path = "../tonearm-remote" }
+tokio = { version = "1.54", features = ["sync"] }
+tracing = "0.1"
+serde_json = "1"
+thiserror = "2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.3"
+ndk-context = "0.1"
+android_logger = "0.15"
+log = "0.4"
+tracing-log = "0.2"
+
+[lints.rust]
+# One JNI entry point needs raw pointers; everything else is safe code.
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
