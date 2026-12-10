@@ -48,8 +48,8 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 |---|---|
 | verified | 0 |
 | done | 10 |
-| partial | 32 |
-| not started | 113 |
+| partial | 33 |
+| not started | 112 |
 
 Done features so far: the remote protocol (R1–R7) and the hub extension (R11). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
@@ -64,7 +64,7 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | A01.3 | Shared tag-parser options for file providers | 2 | partial | Done: artist/genre separators, ignore MBIDs, prefer Year tag, ignore explicit, split albums by folder/MBID, exclude folders, min duration, clear tag cache, stable date added. Missing: tag ratings as user ratings, artist tag as display artist, encoding time as date added, album-version split, scrape/thumbnail options |
 | A01.4 | Local device: folders (SAF) / MediaStore modes | 2, 6 | partial | Linux folder mode done (`tonearm-sources::local`): incremental, cancellable, batch-committed, safe on unavailable roots. Android SAF/MediaStore via shim in slice 6; auto sync (inotify) not started |
 | A01.5 | SMB v2/v3 | 7 | not started | |
-| A01.6 | WebDAV | 7 | not started | |
+| A01.6 | WebDAV | 7 | partial | PROPFIND Depth 1 walk (Nextcloud/Apache listings), Basic auth, size+mtime change detection, tags read over HTTP ranges, exclusions, removals only after complete listings, streams; fake-server tests. Missing: Digest auth, pCloud refusal message; not run against a real server |
 | A01.7 | Cloud drives (Google Drive, OneDrive, Dropbox, Box, pCloud) | 7 | not started | |
 | A01.8 | Subsonic / OpenSubsonic / Navidrome | 7 | done | Token/legacy auth, API >= 1.13 check, search3 fast sync per music folder, compatibility mode, OpenSubsonic fields, download/stream with optional transcoding. Verified against the owner's Navidrome 0.64.2 (10 tracks synced, 4 played via stored credentials). Missing: playlists, scrobbling, extra metadata fetch |
 | A01.9 | Jellyfin (incl. Quick Connect) | 7 | partial | Login, Quick Connect API, music/audiobook views with exclusions, sync, streams; fake-server tests. Missing: Quick Connect in the UI, playlists, progress reporting; not run against a real server |

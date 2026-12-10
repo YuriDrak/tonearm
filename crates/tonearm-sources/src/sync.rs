@@ -142,6 +142,10 @@ impl<'a> Ingest<'a> {
         &self.report
     }
 
+    pub fn report_mut(&mut self) -> &mut SyncReport {
+        &mut self.report
+    }
+
     /// Records `remote_id` as present. Returns true (and counts it unchanged)
     /// on a differential sync when size and modification time match.
     pub fn unchanged(&mut self, remote_id: &str, size: Option<u64>, mtime_ms: Option<i64>) -> bool {

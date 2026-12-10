@@ -680,3 +680,119 @@ pub fn kodi(songs: Vec<FakeSong>, user: &str, password: &str, api_major: u64) ->
         }
     })
 }
+
+// ---- WebDAV ------------------------------------------------------------------
+
+fn http_date(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil from days (Howard Hinnant).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let wd = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
+    let mn = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(m - 1) as usize];
+    format!(
+        "{wd}, {d:02} {mn} {y} {:02}:{:02}:{:02} GMT",
+        rem / 3600,
+        (rem / 60) % 60,
+        rem % 60
+    )
+}
+
+fn href(p: &str) -> String {
+    p.split('/')
+        .map(|seg| {
+            url::form_urlencoded::byte_serialize(seg.as_bytes())
+                .collect::<String>()
+                .replace('+', "%20")
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A WebDAV server exposing `root` under the URL path `/dav/`, with Basic auth.
+pub fn webdav(root: PathBuf, user: &str, password: &str) -> HttpFake {
+    let expected = format!(
+        "Basic {}",
+        data_encoding::BASE64.encode(format!("{user}:{password}").as_bytes())
+    );
+    HttpFake::start(move |method, path, _q, h, _b| {
+        if h.get("authorization") != Some(&expected) {
+            return Reply::Text(401, "Unauthorized".into(), "text/plain");
+        }
+        let decoded: String =
+            url::form_urlencoded::parse(format!("p={}", path.replace('+', "%2B")).as_bytes())
+                .next()
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+        let Some(rel) = decoded.strip_prefix("/dav") else {
+            return Reply::Text(404, "no".into(), "text/plain");
+        };
+        let fs = root.join(rel.trim_start_matches('/'));
+        match method {
+            "PROPFIND" => {
+                if h.get("depth").map(String::as_str) != Some("1") {
+                    return Reply::Text(403, "Depth infinity refused".into(), "text/plain");
+                }
+                let Ok(meta) = std::fs::metadata(&fs) else {
+                    return Reply::Text(404, "missing".into(), "text/plain");
+                };
+                let mut entries = vec![(decoded.clone(), meta.clone())];
+                if meta.is_dir() {
+                    let mut kids: Vec<_> = std::fs::read_dir(&fs)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .collect();
+                    kids.sort_by_key(|e| e.file_name());
+                    for k in kids {
+                        let name = k.file_name().to_string_lossy().into_owned();
+                        let m = k.metadata().expect("metadata");
+                        let base = decoded.trim_end_matches('/');
+                        entries.push((
+                            format!("{base}/{name}{}", if m.is_dir() { "/" } else { "" }),
+                            m,
+                        ));
+                    }
+                }
+                let mut xml = String::from(
+                    r#"<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:">"#,
+                );
+                for (p, m) in entries {
+                    let mtime = http_date(m.modified().expect("mtime"));
+                    let props = if m.is_dir() {
+                        format!(
+                            "<d:resourcetype><d:collection/></d:resourcetype><d:getlastmodified>{mtime}</d:getlastmodified>"
+                        )
+                    } else {
+                        format!(
+                            "<d:resourcetype/><d:getcontentlength>{}</d:getcontentlength><d:getlastmodified>{mtime}</d:getlastmodified>",
+                            m.len()
+                        )
+                    };
+                    xml.push_str(&format!(
+                        "<d:response><d:href>{}</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+                        href(&p)
+                    ));
+                }
+                xml.push_str("</d:multistatus>");
+                Reply::Text(207, xml, "application/xml; charset=utf-8")
+            }
+            "GET" if fs.is_file() => Reply::File(fs),
+            _ => Reply::Text(404, "missing".into(), "text/plain"),
+        }
+    })
+}

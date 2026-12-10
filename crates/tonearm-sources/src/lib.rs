@@ -17,6 +17,7 @@ pub mod local;
 pub mod plex;
 pub mod subsonic;
 pub mod sync;
+pub mod webdav;
 
 /// Shared cancellation flag for long-running source jobs.
 pub type CancelFlag = std::sync::atomic::AtomicBool;

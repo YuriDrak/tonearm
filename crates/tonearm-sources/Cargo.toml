@@ -20,6 +20,7 @@ url = "2"
 md-5 = "0.10"
 rand = "0.8"
 data-encoding = "2.11"
+quick-xml = "0.37"
 
 [dev-dependencies]
 tonearm-testkit = { path = "../tonearm-testkit" }

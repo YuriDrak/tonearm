@@ -19,6 +19,7 @@ use tonearm_sources::kodi::{self, KodiConfig, KodiError};
 use tonearm_sources::plex::{self, PlexConfig, PlexError};
 use tonearm_sources::subsonic::{self, SubsonicConfig, SubsonicError};
 use tonearm_sources::sync::{Progress, SyncMode, SyncReport};
+use tonearm_sources::webdav::{self, WebDavConfig, WebDavError};
 
 /// Secrets (passwords, tokens) by key, in a file readable only by the user.
 /// Provider records hold only the key (`secret_ref`).
@@ -137,6 +138,7 @@ macro_rules! source_error_from {
 }
 source_error_from!(PlexError, auth: PlexError::Auth, http: PlexError::Http(_), config: PlexError::Config(_), old: PlexError::Auth);
 source_error_from!(AbsError, auth: AbsError::Auth, http: AbsError::Http(_), config: AbsError::Config(_), old: AbsError::Auth);
+source_error_from!(WebDavError, auth: WebDavError::Auth, http: WebDavError::Http(_), config: WebDavError::Config(_), old: WebDavError::Auth);
 source_error_from!(KodiError, auth: KodiError::Auth, http: KodiError::Http(_), config: KodiError::Config(_), old: KodiError::TooOld(_));
 
 impl From<tonearm_sources::local::LocalError> for SourceError {
@@ -259,6 +261,16 @@ pub fn prepare(
                 about: format!("Kodi (JSON-RPC {v})"),
             })
         }
+        ProviderKind::Webdav => {
+            let cfg = WebDavConfig::from_json(&config)?;
+            let root = cfg.roots().remove(0);
+            let n = webdav::list(&Client::default(), &cfg, secret, &root)?.len();
+            Ok(Prepared {
+                config,
+                secret: secret.map(str::to_owned),
+                about: format!("WebDAV folder with {n} entries"),
+            })
+        }
         other => Err(unsupported(other)),
     }
 }
@@ -324,6 +336,7 @@ pub fn sync(
             progress,
         )?),
         ProviderKind::Kodi => Ok(kodi::sync(db, provider, secret, mode, cancel, progress)?),
+        ProviderKind::Webdav => Ok(webdav::sync(db, provider, secret, mode, cancel, progress)?),
         other => Err(unsupported(other)),
     }
 }
@@ -350,6 +363,10 @@ pub fn stream_locator(provider: &Provider, secret: Option<&str>, track: &Track) 
         ProviderKind::Kodi => {
             let cfg = KodiConfig::from_json(&provider.config).ok()?;
             kodi::stream_url(&cfg, secret, track.path.as_deref()?)
+        }
+        ProviderKind::Webdav => {
+            let cfg = WebDavConfig::from_json(&provider.config).ok()?;
+            webdav::stream_url(&cfg, secret, &track.remote_id)
         }
         _ => None,
     }

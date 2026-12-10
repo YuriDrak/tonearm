@@ -95,6 +95,8 @@ impl Client {
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(timeout))
             .user_agent(USER_AGENT)
+            // WebDAV needs PROPFIND.
+            .allow_non_standard_methods(true)
             .build()
             .into();
         Client { agent }
