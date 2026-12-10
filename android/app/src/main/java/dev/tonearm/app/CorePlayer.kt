@@ -23,6 +23,23 @@ import uniffi.tonearm_ffi.RepeatMode
 @UnstableApi
 class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(looper) {
     private val handler = Handler(looper)
+    private val artWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var artFor: String? = null
+    @Volatile private var artUri: android.net.Uri? = null
+
+    /** Fetches the current cover off the main thread when the track changes. */
+    private fun refreshArt(currentUid: String?) {
+        if (currentUid == artFor) return
+        artFor = currentUid
+        artWorker.execute {
+            val path = runCatching { core.currentArt(600u) }.getOrNull()
+            val uri = path?.let { android.net.Uri.fromFile(java.io.File(it)) }
+            if (uri != artUri) {
+                artUri = uri
+                handler.post { invalidateState() }
+            }
+        }
+    }
 
     init {
         core.setListener(object : CoreListener {
@@ -53,8 +70,11 @@ class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(loop
     override fun getState(): State {
         val np = core.nowPlaying()
         val queue = core.queue()
+        refreshArt(queue.firstOrNull { it.current }?.uid)
         val playlist = queue.map { q ->
-            val meta = MediaMetadata.Builder().setTitle(q.title).setArtist(q.artist).build()
+            val meta = MediaMetadata.Builder().setTitle(q.title).setArtist(q.artist)
+                .apply { if (q.current) setArtworkUri(artUri) }
+                .build()
             MediaItemData.Builder(q.uid)
                 .setMediaItem(MediaItem.Builder().setMediaId(q.uid).setMediaMetadata(meta).build())
                 .setDurationUs(if (q.durationMs > 0uL) q.durationMs.toLong() * 1000 else C.TIME_UNSET)

@@ -7,6 +7,9 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -110,7 +113,7 @@ private fun fmt(ms: ULong): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
-private enum class Tab(val label: String) { Library("Library"), Queue("Queue"), Devices("Devices"), Servers("Servers") }
+private enum class Tab(val label: String) { Library("Library"), Queue("Queue"), Devices("Devices"), Servers("Sources") }
 
 @Composable
 private fun App(core: Core) {
@@ -170,11 +173,19 @@ private fun NowPlayingBar(core: Core, np: NowPlaying) {
     val scope = rememberCoroutineScope()
     fun send(c: Command) = scope.launch(Dispatchers.Default) { runCatching { core.command(c) } }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Text(
-            if (np.hasItem) np.title else "Nothing playing",
-            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        if (np.artist.isNotEmpty()) Text(np.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (np.hasItem) {
+                Cover("np-${np.title}-${np.album}", 48.dp) { core.currentArt(300u) }
+                Spacer(Modifier.width(10.dp))
+            }
+            Column {
+                Text(
+                    if (np.hasItem) np.title else "Nothing playing",
+                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (np.artist.isNotEmpty()) Text(np.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            }
+        }
         if (np.durationMs > 0uL) {
             var dragging by remember { mutableStateOf<Float?>(null) }
             Slider(
@@ -244,7 +255,17 @@ private fun LibraryScreen(core: Core, setStatus: (String) -> Unit) {
         val album = open
         when {
             list != null -> TrackList("Search: $query", list, ::play)
-            album != null -> TrackList("${album.title} — ${album.artist}", tracks, ::play)
+            album != null -> Column {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Cover("big-${album.id}", 120.dp) { core.albumArt(album.id, 600u) }
+                    Spacer(Modifier.width(16.dp))
+                    Column {
+                        Text(album.title, style = MaterialTheme.typography.titleLarge, maxLines = 3)
+                        Text(listOfNotNull(album.artist, album.year?.toString()).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                TrackList("${album.trackCount} tracks", tracks, ::play)
+            }
             albums.isEmpty() -> Column(Modifier.padding(16.dp)) {
                 Text("Your library is empty.")
                 Text("Add a Navidrome or Jellyfin server in Servers, then sync.", style = MaterialTheme.typography.bodySmall)
@@ -252,14 +273,20 @@ private fun LibraryScreen(core: Core, setStatus: (String) -> Unit) {
             }
             else -> LazyColumn {
                 items(albums, key = { it.id }) { a ->
-                    Column(Modifier.fillMaxWidth().clickable { open = a }.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        Text(a.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            listOfNotNull(a.artist, a.year?.toString(), "${a.trackCount} tracks").joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                        )
+                    Row(
+                        Modifier.fillMaxWidth().clickable { open = a }.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Cover(a.id, 56.dp) { core.albumArt(a.id, 160u) }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(a.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOfNotNull(a.artist, a.year?.toString(), "${a.trackCount} tracks").joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                            )
+                        }
                     }
-                    HorizontalDivider()
                 }
             }
         }
@@ -325,8 +352,11 @@ private fun ServersScreen(core: Core, setStatus: (String) -> Unit) {
     var url by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var folders by remember { mutableStateOf<List<String>>(emptyList()) }
+    val context = LocalContext.current
     LaunchedEffect(reload) {
         sources = withContext(Dispatchers.IO) { runCatching { core.sources() }.getOrDefault(emptyList()) }
+        folders = withContext(Dispatchers.IO) { core.musicFolders() }
     }
     fun syncAll() = scope.launch {
         busy = true
@@ -337,7 +367,29 @@ private fun ServersScreen(core: Core, setStatus: (String) -> Unit) {
         reload++
     }
 
+    fun addPhoneMusic() = scope.launch {
+        val found = withContext(Dispatchers.IO) { PhoneMusic.folders(context) }
+        if (found.isEmpty()) {
+            setStatus("No music found on this phone")
+            return@launch
+        }
+        withContext(Dispatchers.IO) { found.forEach { runCatching { core.addMusicFolder(it) } } }
+        reload++
+        syncAll()
+    }
+    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) addPhoneMusic() else setStatus("Permission to read music was refused")
+    }
+
     LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { Text("Music on this phone", style = MaterialTheme.typography.titleLarge) }
+        items(folders) { f -> Text(f, style = MaterialTheme.typography.bodySmall) }
+        item {
+            Button(enabled = !busy, onClick = {
+                if (PhoneMusic.granted(context)) addPhoneMusic() else askPermission.launch(PhoneMusic.permission)
+            }) { Text(if (folders.isEmpty()) "Find music on this phone" else "Look for more music") }
+        }
+        item { HorizontalDivider() }
         item { Text("Servers", style = MaterialTheme.typography.titleLarge) }
         items(sources, key = { it.id }) { s ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -351,7 +403,7 @@ private fun ServersScreen(core: Core, setStatus: (String) -> Unit) {
             }
         }
         item {
-            Button(onClick = { syncAll() }, enabled = !busy && sources.isNotEmpty()) { Text("Sync now") }
+            Button(onClick = { syncAll() }, enabled = !busy && (sources.isNotEmpty() || folders.isNotEmpty())) { Text("Sync now") }
         }
         item { HorizontalDivider() }
         item { Text("Add a server", style = MaterialTheme.typography.titleMedium) }

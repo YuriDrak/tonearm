@@ -48,8 +48,8 @@ Owner's choice: Kotlin + Jetpack Compose UI, Media3 playback service, UniFFI bin
 | P2.2 | Gradle project `android/`: Compose UI (library, album, search, queue, servers, now-playing bar) | first version; installed on the owner's phone (Android 16, arm64): starts, loads the core, opens AAudio, registers the media session |
 | P2.3 | Media3 `MediaSessionService` with `CorePlayer` (SimpleBasePlayer facade): notification, lock screen, Bluetooth/headset controls | first version |
 | P2.4 | Remote control (pair with the hub and other devices) on Android | first version: bindings (start, pair, devices, hub status, control, play here/there) with a host test (hub + phone core + desk core); Devices tab and controlling banner; multicast lock for mDNS. On the owner's phone: endpoint listening on 47130 and reachable from the desktop and the Pi. Pairing across the owner's two subnets goes through the hub |
-| P2.5 | Local music on the phone (MediaStore / SAF) | not started |
-| P2.6 | Artwork, settings, audio focus policy, Android Auto (phase 3) | not started |
+| P2.5 | Local music on the phone (MediaStore / SAF) | first version: READ_MEDIA_AUDIO, MediaStore finds the top-level folders with music, the core's folder scanner reads them; untested on the device (needs the owner to grant the permission) |
+| P2.6 | Artwork, settings, audio focus policy, Android Auto (phase 3) | artwork done (lists, album page, now playing, media notification/lock screen); settings, audio focus not started |
 
 ## Blockers
 
@@ -103,7 +103,7 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | A02.6 | Filters: quick filter, smart filters | 4 | not started | |
 | A02.7 | Sorting (article-aware, per view) | 1 | partial | Sort keys and album/track sorts done; per-view persistence pending |
 | A02.8 | Display modes and list configuration | 5, 6 | not started | |
-| A02.9 | Artwork and online scraping | 7 | not started | |
+| A02.9 | Artwork and online scraping | 7 | partial | Album covers: embedded pictures, folder images, Navidrome getCoverArt, Jellyfin primary images; scaled JPEG disk cache with a day-long negative cache; shown in desktop and Android lists, album page, now playing and the media notification. Missing: artist images, online scraping |
 
 ## A03 — Playback (slice 3)
 
@@ -111,7 +111,7 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 |---|---|---|---|---|
 | F3.1 | Playback engine and source resolution | 3 | partial | Engine done (`tonearm-playback`): 2 decoder slots, ≈3 s pre-buffer, wait-free render thread, `MediaOpener` trait with local `FileOpener`, events for start/end/duration/errors/need-next. Source resolution policy (offline → cache → stream) waits for slices 4 and 8 |
 | F3.2 | Queue model, operations, multiple queues | 4 | partial | `tonearm-app::PlayQueue` + player: replace, insert next/end/index, remove (current moves on), move, clear, shuffle with restorable original order, repeat off/all/one, stable uids and protocol deltas; the last 15 queues saved (schema v2) and the active one restored with its position. Missing: switching between saved queues in the UI, queue cleanup options |
-| F3.3 | Output routing, USB DAC, DSD, bit-perfect | 3 | partial | Default device via cpal (PipeWire/Pulse/ALSA on Linux, AAudio on Android; arm64 build checked); engine renders at the device rate, resampling once (rubato). Pass-through at native rate is bit-exact (capture tests). Device selection, routing changes and USB DAC pending |
+| F3.3 | Output routing, USB DAC, DSD, bit-perfect | 3 | partial | Default device via cpal (PipeWire/Pulse/ALSA on Linux, AAudio on Android; arm64 build checked); engine renders at the device rate, resampling once (rubato). Pass-through at native rate is bit-exact (capture tests). The output reopens the current default device when the stream fails (headphones connected/disconnected, device removed). Device selection and USB DAC pending |
 | F3.4 | DSP, equalizer, AutoEQ, ReplayGain | 9 | not started | See A16 |
 | F3.5 | Fades, crossfade, smart fades, gapless | 3, 9 | partial | Sample-exact gapless splice; crossfade with curves where both fades end together; no crossfade into items that disallow it (sequential albums); mix-only via the Flat curve; short fades on start/pause/resume/seek. Missing: fade-out before stop/skip/seek, smart fades (waveform analysis) |
 | F3.6 | Speed/pitch, chapters, audiobooks | 3 | not started | |

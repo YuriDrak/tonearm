@@ -45,6 +45,8 @@ struct State {
     /// The track list currently shown (index → track for play/enqueue).
     tracks: Mutex<Vec<Track>>,
     scanning: AtomicBool,
+    /// The item whose cover is shown in the now-playing bar.
+    np_art_key: Mutex<String>,
 }
 
 impl State {
@@ -161,6 +163,7 @@ fn show_tracks(st: &Arc<State>, w: &AppWindow, title: String, tracks: Vec<Track>
 
 fn load_albums(st: &Arc<State>, ui: &Ui) {
     let core = st.core.clone();
+    let core2 = st.core.clone();
     background(
         ui,
         move || {
@@ -173,8 +176,8 @@ fn load_albums(st: &Arc<State>, ui: &Ui) {
                 )
             })
         },
-        |w, albums| {
-            let rows = albums
+        move |w, albums| {
+            let rows: Vec<AlbumRow> = albums
                 .into_iter()
                 .map(|a| AlbumRow {
                     id: a.id.0 as i32,
@@ -186,11 +189,98 @@ fn load_albums(st: &Arc<State>, ui: &Ui) {
                         a.track_count
                     )
                     .into(),
+                    art: slint::Image::default(),
                 })
                 .collect();
+            let ids: Vec<i64> = rows.iter().map(|r| i64::from(r.id)).collect();
             w.set_albums(model(rows));
+            load_album_art(&core2, &w.as_weak(), ids);
         },
     );
+}
+
+/// Loads the now-playing cover when the current item changes.
+fn refresh_np_art(st: &State, w: &AppWindow, uid: Option<String>) {
+    let key = format!(
+        "{}|{}",
+        st.target().map(|t| t.name()).unwrap_or_default(),
+        uid.clone().unwrap_or_default()
+    );
+    {
+        let mut last = st.np_art_key.lock().unwrap();
+        if *last == key {
+            return;
+        }
+        *last = key;
+    }
+    if uid.is_none() {
+        w.set_np_art(slint::Image::default());
+        return;
+    }
+    let core = st.core.clone();
+    let target = st.target();
+    let ui = w.as_weak();
+    let fetch = move || match &target {
+        Some(t) => t
+            .state()
+            .and_then(|s| s.current)
+            .and_then(|c| core.media_art(&c.item.media, 256)),
+        None => core.current_art(256),
+    };
+    let apply = |w: AppWindow, p: Option<PathBuf>| {
+        w.set_np_art(
+            p.and_then(|p| slint::Image::load_from_path(&p).ok())
+                .unwrap_or_default(),
+        );
+    };
+    background(&ui, fetch, apply);
+}
+
+/// Fetches album covers in the background and fills them in, in batches.
+fn load_album_art(core: &Arc<AppCore>, ui: &Ui, ids: Vec<i64>) {
+    let core = core.clone();
+    let ui = ui.clone();
+    let inline = INLINE.load(Ordering::SeqCst);
+    let job = move || {
+        for chunk in ids.chunks(24) {
+            let found: Vec<(i64, PathBuf)> = chunk
+                .iter()
+                .filter_map(|id| {
+                    core.album_art(tonearm_core::AlbumId(*id), 128)
+                        .map(|p| (*id, p))
+                })
+                .collect();
+            if found.is_empty() {
+                continue;
+            }
+            let ui = ui.clone();
+            let apply = move || {
+                let Some(w) = ui.upgrade() else { return };
+                let rows = w.get_albums();
+                for i in 0..rows.row_count() {
+                    let Some(mut row) = rows.row_data(i) else {
+                        continue;
+                    };
+                    if let Some((_, p)) = found.iter().find(|(id, _)| *id == i64::from(row.id))
+                        && let Ok(img) = slint::Image::load_from_path(p)
+                    {
+                        row.art = img;
+                        rows.set_row_data(i, row);
+                    }
+                }
+            };
+            if inline {
+                apply();
+            } else {
+                let _ = slint::invoke_from_event_loop(apply);
+            }
+        }
+    };
+    if inline {
+        job();
+    } else {
+        std::thread::spawn(job);
+    }
 }
 
 fn load_artists(st: &Arc<State>, ui: &Ui) {
@@ -379,6 +469,7 @@ fn apply_player(st: &State, w: &AppWindow, with_queue: bool) {
     w.set_position_ms(pos as f32);
     w.set_position_text(fmt_ms(pos).into());
     w.set_controlling(st.target().map(|t| t.name()).unwrap_or_default().into());
+    refresh_np_art(st, w, item.map(|i| i.uid.clone()));
     if with_queue {
         let cur = s.current.as_ref().map(|c| c.index);
         let rows: Vec<QueueRow> = queue
@@ -1127,6 +1218,7 @@ pub fn build(
         target: Mutex::new(None),
         tracks: Mutex::new(Vec::new()),
         scanning: AtomicBool::new(false),
+        np_art_key: Mutex::new(String::new()),
     });
     let w = AppWindow::new()?;
     wire(&st, &w);

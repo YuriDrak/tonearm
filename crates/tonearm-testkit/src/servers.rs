@@ -54,6 +54,7 @@ impl Drop for HttpFake {
 pub enum Reply {
     Json(u16, Value),
     Text(u16, String, &'static str),
+    Bytes(Vec<u8>, &'static str),
     File(PathBuf),
 }
 
@@ -126,6 +127,9 @@ fn respond(req: tiny_http::Request, reply: Reply, range: Option<&str>) -> std::i
                 .with_status_code(code)
                 .with_header(header("Content-Type", "application/json")),
         ),
+        Reply::Bytes(b, ct) => {
+            req.respond(tiny_http::Response::from_data(b).with_header(header("Content-Type", ct)))
+        }
         Reply::Text(code, t, ct) => req.respond(
             tiny_http::Response::from_string(t)
                 .with_status_code(code)
@@ -214,6 +218,7 @@ fn song_json(s: &FakeSong) -> Value {
         "track": s.track, "year": 2020, "genre": "Test", "genres": [{"name": "Test"}],
         "duration": s.duration_s, "suffix": "flac", "contentType": "audio/flac",
         "path": format!("{}/{}/{:02}.flac", s.artist, s.album, s.track), "type": "music",
+        "coverArt": format!("al-{}", s.album_id),
         "created": "2024-01-01T00:00:00Z"
     })
 }
@@ -308,6 +313,12 @@ pub fn subsonic(
                 }
                 subsonic_ok(json!({"album": {"id": id, "song": list}}), &api)
             }
+            "getCoverArt" => match q.get("id").and_then(|id| id.strip_prefix("al-")) {
+                Some(a) if songs.iter().any(|s| s.album_id == a) => {
+                    Reply::Bytes(crate::png_image(64, 48), "image/png")
+                }
+                _ => subsonic_err(70, "Artwork not found", &api),
+            },
             "download" | "stream" => match songs.iter().find(|s| Some(&s.id) == q.get("id")) {
                 Some(s) => Reply::File(s.file.clone()),
                 None => subsonic_err(70, "Song not found", &api),
@@ -339,7 +350,8 @@ fn jf_item(s: &FakeSong) -> Value {
         "RunTimeTicks": u64::from(s.duration_s) * 10_000_000, "Genres": ["Test"], "Container": "flac",
         "DateCreated": "2024-01-01T00:00:00.0000000Z", "Path": format!("/music/{}/{}.flac", s.album, s.title),
         "MediaSources": [{"Size": 1000, "Bitrate": 900_000, "Container": "flac"}],
-        "ProviderIds": {"MusicBrainzTrack": format!("mb-{}", s.id)}
+        "ProviderIds": {"MusicBrainzTrack": format!("mb-{}", s.id)},
+        "AlbumPrimaryImageTag": "tag1"
     })
 }
 
@@ -436,6 +448,14 @@ pub fn jellyfin(
                     .map(|s| jf_item(s))
                     .collect();
                 Reply::Json(200, json!({"Items": items, "TotalRecordCount": all.len()}))
+            }
+            ("GET", p) if p.starts_with("/Items/") && p.ends_with("/Images/Primary") => {
+                let id = &p["/Items/".len()..p.len() - "/Images/Primary".len()];
+                if songs.iter().any(|s| s.album_id == id) {
+                    Reply::Bytes(crate::png_image(80, 80), "image/png")
+                } else {
+                    Reply::Json(404, json!({}))
+                }
             }
             ("GET", p) if p.starts_with("/Audio/") && p.ends_with("/stream") => {
                 let id = &p["/Audio/".len()..p.len() - "/stream".len()];

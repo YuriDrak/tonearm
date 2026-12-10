@@ -7,6 +7,7 @@
 //! * The player's commands and state are the remote-control protocol's
 //!   (`PlayerCommand`, `PlayerState`), so local and remote control share one API.
 
+pub mod art;
 pub mod history;
 pub mod m3u;
 pub mod player;
@@ -74,6 +75,7 @@ pub struct AppCore {
     db: Arc<Database>,
     player: Arc<Player>,
     secrets: Arc<sources::SecretStore>,
+    art: art::Artwork,
     data_dir: PathBuf,
 }
 
@@ -103,10 +105,12 @@ impl AppCore {
         let resolver = Arc::new(LibraryResolver::with_secrets(db.clone(), secrets.clone()));
         let opener = Arc::new(sources::AppOpener::default());
         let player = Player::start(output, db.clone(), resolver, opener, cfg.player)?;
+        let art = art::Artwork::new(db.clone(), secrets.clone(), &cfg.data_dir);
         Ok(AppCore {
             db,
             player,
             secrets,
+            art,
             data_dir: cfg.data_dir,
         })
     }
@@ -117,6 +121,25 @@ impl AppCore {
 
     pub fn player(&self) -> &Arc<Player> {
         &self.player
+    }
+
+    /// Album artwork as a cached JPEG file scaled to `size` (blocking).
+    pub fn album_art(&self, album: tonearm_core::AlbumId, size: u32) -> Option<PathBuf> {
+        self.art.album(album, size)
+    }
+
+    /// Artwork of the item playing now on this device.
+    pub fn current_art(&self, size: u32) -> Option<PathBuf> {
+        let item = self.player.snapshot().current?.item;
+        self.media_art(&item.media, size)
+    }
+
+    /// Artwork for a queue item of any device, when it is in this library.
+    pub fn media_art(&self, media: &tonearm_remote::model::MediaRef, size: u32) -> Option<PathBuf> {
+        let r =
+            LibraryResolver::with_secrets(self.db.clone(), self.secrets.clone()).resolve(media)?;
+        let album = self.db.track_album(r.track?).ok()??;
+        self.art.album(album, size)
     }
 
     pub fn data_dir(&self) -> &Path {

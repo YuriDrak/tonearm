@@ -335,6 +335,7 @@ pub fn song_to_track(
             discriminator: None,
             compilation: false,
             mbid: None,
+            art_ref: s(song, "coverArt"),
         });
     }
     t.track_no = n(song, "track").map(|x| x as u32).filter(|x| *x > 0);

@@ -511,6 +511,28 @@ impl Core {
             .collect()
     }
 
+    // ---- artwork ------------------------------------------------------------
+
+    /// Path of the album's cover scaled to `size` px (JPEG), if it has one.
+    /// Blocking (disk or network).
+    pub fn album_art(&self, album_id: i64, size: u32) -> Option<String> {
+        self.app
+            .album_art(AlbumId(album_id), size)
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
+    /// Cover of what is playing on the controlled device (this one by default).
+    pub fn current_art(&self, size: u32) -> Option<String> {
+        let path = match self.target() {
+            Some(t) => {
+                let item = t.state()?.current?.item;
+                self.app.media_art(&item.media, size)
+            }
+            None => self.app.current_art(size),
+        };
+        path.map(|p| p.to_string_lossy().into_owned())
+    }
+
     // ---- remote control -------------------------------------------------------
 
     /// Starts serving this device to others (and the hub uplink if paired with
@@ -648,6 +670,24 @@ impl Core {
                 }
             })
             .collect())
+    }
+
+    /// Adds a folder of this device to the library (scan with `sync_all`).
+    pub fn add_music_folder(&self, path: String) -> Result<(), CoreError> {
+        self.app
+            .add_music_folder(std::path::Path::new(&path))
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    /// Folders of this device in the library.
+    pub fn music_folders(&self) -> Vec<String> {
+        self.app
+            .music_folders()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
     }
 
     /// Tests and saves a server; returns a description of it.

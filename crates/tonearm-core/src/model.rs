@@ -191,6 +191,9 @@ pub struct AlbumInput {
     pub discriminator: Option<String>,
     pub compilation: bool,
     pub mbid: Option<String>,
+    /// Provider reference to the album's artwork, when the provider has one.
+    #[serde(default)]
+    pub art_ref: Option<String>,
 }
 
 /// A track as delivered by a source (scanner or server sync). The library

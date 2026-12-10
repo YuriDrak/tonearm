@@ -25,7 +25,7 @@ pub mod tags;
 mod tracks;
 mod user;
 
-pub use browse::AlbumDetail;
+pub use browse::{AlbumArtInfo, AlbumDetail};
 pub use db::Database;
 pub use error::{LibraryError, Result};
 pub use playlists::{EntryInput, Playlist, PlaylistEntry};

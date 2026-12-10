@@ -98,12 +98,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut tags = Tags::basic(t, artist, album);
             tags.track = Some(i as u32 + 1);
             tags.year = Some(year);
-            track(
+            let path = track(
                 &music,
                 &format!("{album}/{:02}.flac", i + 1),
                 1.0 + i as f64 * 0.5,
                 &tags,
             );
+            if i == 0 {
+                tonearm_testkit::embed_cover(&path, &tonearm_testkit::png_image(300, 300))?;
+            }
         }
     }
     let core = Arc::new(AppCore::open(

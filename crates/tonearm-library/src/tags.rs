@@ -268,6 +268,7 @@ pub fn read_track<R: Read + Seek>(
             discriminator: (!parts.is_empty()).then(|| parts.join("|")),
             compilation: first(tag, ItemKey::FlagCompilation).is_some_and(|v| v == "1"),
             mbid: release_mbid,
+            art_ref: None,
         });
     }
     Ok(t)

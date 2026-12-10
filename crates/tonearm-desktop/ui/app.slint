@@ -3,7 +3,7 @@
 
 import { Button, LineEdit, ListView, Slider, Palette, ScrollView, ComboBox } from "std-widgets.slint";
 
-export struct AlbumRow { id: int, title: string, artist: string, detail: string }
+export struct AlbumRow { id: int, title: string, artist: string, detail: string, art: image }
 export struct ArtistRow { id: int, name: string, detail: string }
 export struct TrackRow { title: string, artist: string, album: string, duration: string, number: string }
 export struct QueueRow { uid: string, title: string, artist: string, duration: string, current: bool, unavailable: bool }
@@ -67,6 +67,7 @@ export component AppWindow inherits Window {
 
     in property <string> np-title;
     in property <string> np-artist;
+    in property <image> np-art;
     in property <bool> playing;
     in property <float> position-ms;
     in property <float> duration-ms;
@@ -164,11 +165,21 @@ export component AppWindow inherits Window {
                 horizontal-stretch: 1;
                 if root.page == 0: ListView {
                     for a in root.albums: RowArea {
-                        height: 52px;
+                        height: 56px;
                         activated => { root.open-album(a.id); }
                         HorizontalLayout {
                             padding-left: 14px;
                             padding-right: 14px;
+                            spacing: 12px;
+                            Rectangle {
+                                width: 44px;
+                                height: 44px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 4px;
+                                clip: true;
+                                background: Palette.alternate-background;
+                                Image { source: a.art; width: parent.width; height: parent.height; image-fit: cover; }
+                            }
                             VerticalLayout {
                                 alignment: center;
                                 Text { text: a.title; font-weight: 600; overflow: elide; }
@@ -407,8 +418,16 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding: 10px;
                 spacing: 14px;
+                Rectangle {
+                    width: 64px;
+                    height: 64px;
+                    border-radius: 4px;
+                    clip: true;
+                    background: Palette.background;
+                    Image { source: root.np-art; width: parent.width; height: parent.height; image-fit: cover; }
+                }
                 VerticalLayout {
-                    width: 240px;
+                    width: 220px;
                     alignment: center;
                     Text { text: root.np-title == "" ? "Nothing playing" : root.np-title; font-weight: 700; overflow: elide; }
                     Text { text: root.np-artist; overflow: elide; color: Palette.foreground.transparentize(35%); }

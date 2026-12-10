@@ -7477,6 +7477,8 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 name = "tonearm-app"
 version = "0.1.0"
 dependencies = [
+ "image",
+ "lofty",
  "rand 0.8.8",
  "serde",
  "serde_json",

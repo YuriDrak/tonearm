@@ -89,13 +89,14 @@ fn upsert_album(
     let title = norm(&a.title);
     let id: i64 = c.query_row(
         "INSERT INTO album (provider_id, album_key, remote_id, title, sort_key, artist_display, artist_sort,
-                            year, compilation, mbid, date_added)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                            year, compilation, mbid, date_added, art_ref)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (provider_id, album_key) DO UPDATE SET
             title = excluded.title, sort_key = excluded.sort_key,
             artist_display = excluded.artist_display, artist_sort = excluded.artist_sort,
             year = COALESCE(excluded.year, album.year), compilation = excluded.compilation,
-            mbid = COALESCE(excluded.mbid, album.mbid)
+            mbid = COALESCE(excluded.mbid, album.mbid),
+            art_ref = COALESCE(excluded.art_ref, album.art_ref)
          RETURNING id",
         params![
             provider.0,
@@ -108,7 +109,8 @@ fn upsert_album(
             a.year,
             a.compilation,
             a.mbid,
-            now
+            now,
+            a.art_ref
         ],
         |r| r.get(0),
     )?;

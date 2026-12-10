@@ -339,6 +339,13 @@ pub fn item_to_track(
             artists: album_artists,
             year,
             remote_id: str_of(it, "AlbumId"),
+            // The album's image, or the track's own when the album has none.
+            art_ref: str_of(it, "AlbumPrimaryImageTag")
+                .and_then(|_| str_of(it, "AlbumId"))
+                .or_else(|| {
+                    it.pointer("/ImageTags/Primary")
+                        .and_then(|_| str_of(it, "Id"))
+                }),
             ..Default::default()
         });
     }
@@ -377,8 +384,7 @@ pub fn item_to_track(
     Some(t)
 }
 
-const FIELDS: &str =
-    "Genres,DateCreated,Path,ProviderIds,MediaSources,ArtistItems,AlbumArtists,Composers";
+const FIELDS: &str = "Genres,DateCreated,Path,ProviderIds,MediaSources,ArtistItems,AlbumArtists,Composers,AlbumPrimaryImageTag,ImageTags";
 
 fn items_path(cfg: &JellyfinConfig, view: &str, start: usize) -> String {
     let q = format!(

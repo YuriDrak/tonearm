@@ -156,3 +156,46 @@ impl Database {
         })
     }
 }
+
+/// What is needed to find an album's artwork.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumArtInfo {
+    pub provider: tonearm_core::ProviderId,
+    /// Provider reference (Subsonic coverArt id, Jellyfin item id).
+    pub art_ref: Option<String>,
+    /// Path of one of the album's tracks (file providers).
+    pub track_path: Option<String>,
+}
+
+impl Database {
+    pub fn album_art_info(&self, id: AlbumId) -> Result<AlbumArtInfo> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT a.provider_id, a.art_ref,
+                        (SELECT t.path FROM track t WHERE t.album_id = a.id AND t.path IS NOT NULL
+                         ORDER BY t.disc_no, t.track_no LIMIT 1)
+                 FROM album a WHERE a.id = ?1",
+                [id.0],
+                |r| {
+                    Ok(AlbumArtInfo {
+                        provider: tonearm_core::ProviderId(r.get(0)?),
+                        art_ref: r.get(1)?,
+                        track_path: r.get(2)?,
+                    })
+                },
+            )?)
+        })
+    }
+
+    /// The album of a track.
+    pub fn track_album(&self, id: tonearm_core::TrackId) -> Result<Option<AlbumId>> {
+        self.read(|c| {
+            Ok(
+                c.query_row("SELECT album_id FROM track WHERE id = ?1", [id.0], |r| {
+                    r.get::<_, Option<i64>>(0)
+                })?
+                .map(AlbumId),
+            )
+        })
+    }
+}
