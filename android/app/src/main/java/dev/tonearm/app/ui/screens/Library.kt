@@ -77,6 +77,7 @@ import dev.tonearm.app.ui.components.MessageState
 import dev.tonearm.app.ui.components.SectionHeader
 import dev.tonearm.app.ui.components.SkeletonList
 import dev.tonearm.app.ui.components.TimeText
+import dev.tonearm.app.ui.components.count
 import dev.tonearm.app.ui.components.fmtTime
 import dev.tonearm.app.ui.theme.ArtistShape
 import dev.tonearm.app.ui.theme.LocalExtraType
@@ -108,7 +109,29 @@ class LibraryCallbacks(
     val enqueue: (List<TrackItem>, Boolean) -> Unit = { _, _ -> },
     val playAlbum: (Long) -> Unit = {},
     val addServer: () -> Unit = {},
+    /** Back from a detail page; null hides the button (two-pane, previews). */
+    val back: (() -> Unit)? = null,
 )
+
+/** An artist's first letter in the scallop artist shape (artists have no art of their own). */
+@Composable
+private fun ArtistInitial(name: String) {
+    Box(
+        Modifier.size(48.dp).clip(ArtistShape).background(MaterialTheme.colorScheme.tertiaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(name.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onTertiaryContainer)
+    }
+}
+
+/** The back button row at the top of a detail page. */
+@Composable
+private fun DetailBack(cb: LibraryCallbacks) {
+    val back = cb.back ?: return
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.xs)) {
+        IconButton(onClick = back) { Icon(TIcons.Back, contentDescription = "Back") }
+    }
+}
 
 /** Bottom padding so the last row clears the mini player. */
 val ListEnd = PaddingValues(bottom = Space.miniPlayer + Space.lg)
@@ -232,7 +255,7 @@ fun HomeScreen(rows: Loaded<HomeRows>, cb: LibraryCallbacks) {
             }
             item("count") {
                 Text(
-                    "${h.albumCount} albums · ${h.trackCount} tracks",
+                    "${count(h.albumCount.toLong(), "album")} · ${count(h.trackCount.toLong(), "track")}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(Space.lg),
@@ -361,19 +384,9 @@ fun LibraryScreen(
                     if (list.isEmpty()) empty() else LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
                         items(list, key = { it.id }) { a ->
                             ListRow(
-                                a.name, "${a.albumCount} albums · ${a.trackCount} tracks",
+                                a.name, "${count(a.albumCount.toLong(), "album")} · ${count(a.trackCount.toLong(), "track")}",
                                 onClick = { cb.openArtist(a.id) },
-                                leading = {
-                                    Box(
-                                        Modifier.size(48.dp).clip(ArtistShape).background(MaterialTheme.colorScheme.tertiaryContainer),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            a.name.take(1).uppercase(), style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        )
-                                    }
-                                },
+                                leading = { ArtistInitial(a.name) },
                             )
                         }
                     }
@@ -395,7 +408,7 @@ fun LibraryScreen(
                         LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
                             items(list, key = { it.id }) { g ->
                                 ListRow(
-                                    g.name, "${g.trackCount} tracks", onClick = { cb.openGenre(g.id, g.name) },
+                                    g.name, count(g.trackCount.toLong(), "track"), onClick = { cb.openGenre(g.id, g.name) },
                                     leading = { Icon(TIcons.Genre, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                 )
                             }
@@ -414,7 +427,7 @@ fun LibraryScreen(
                         LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
                             items(list, key = { it.id }) { p ->
                                 ListRow(
-                                    p.name, "${p.entries} tracks · ${fmtTime(p.durationMs)}", onClick = { cb.openPlaylist(p.id) },
+                                    p.name, "${count(p.entries.toLong(), "track")} · ${fmtTime(p.durationMs)}", onClick = { cb.openPlaylist(p.id) },
                                     leading = { Icon(TIcons.Playlist, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                                 )
                             }
@@ -549,10 +562,11 @@ fun AlbumRoute(id: Long, cb: LibraryCallbacks) {
 fun AlbumScreen(id: Long, page: Loaded<AlbumPage>, cb: LibraryCallbacks) {
     LoadBox(page, "this album") { p ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
+            item("back") { DetailBack(cb) }
             item("head") {
                 DetailHeader(
                     p.album.title, p.album.artist,
-                    listOfNotNull(p.album.year?.toString(), "${p.tracks.size} tracks", fmtTime(p.album.durationMs)).joinToString(" · "),
+                    listOfNotNull(p.album.year?.toString(), count(p.tracks.size, "track"), fmtTime(p.album.durationMs)).joinToString(" · "),
                     art = { Cover(ArtRef.Album(id), shape = RoundedCornerShape(Radius.xl)) },
                 )
             }
@@ -574,9 +588,10 @@ fun ArtistRoute(id: Long, cb: LibraryCallbacks) {
 fun ArtistScreen(page: Loaded<ArtistPage>, cb: LibraryCallbacks) {
     LoadBox(page, "this artist") { p ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
+            item("back") { DetailBack(cb) }
             item("head") {
                 DetailHeader(
-                    p.artist.name, "", "${p.albums.size} albums · ${p.tracks.size} tracks",
+                    p.artist.name, "", "${count(p.albums.size, "album")} · ${count(p.tracks.size, "track")}",
                     art = { Cover(p.albums.firstOrNull()?.let { ArtRef.Album(it.id) }, shape = ArtistShape, placeholder = TIcons.Artist) },
                 )
             }
@@ -599,11 +614,12 @@ fun PlaylistScreen(page: Loaded<PlaylistPage>, cb: LibraryCallbacks) {
     LoadBox(page, "this playlist") { p ->
         val covers = remember(p) { p.tracks.mapNotNull { it.albumId }.distinct().take(4) }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
+            item("back") { DetailBack(cb) }
             item("head") {
                 DetailHeader(
                     p.playlist.name, "",
                     listOfNotNull(
-                        "${p.tracks.size} tracks", fmtTime(p.playlist.durationMs),
+                        count(p.tracks.size, "track"), fmtTime(p.playlist.durationMs),
                         if (p.unmatched > 0u) "${p.unmatched} not in your library" else null,
                     ).joinToString(" · "),
                     art = { Mosaic(covers) },
@@ -642,6 +658,7 @@ fun GenreRoute(id: Long, name: String, cb: LibraryCallbacks) {
 fun GenreScreen(name: String, tracks: Loaded<List<TrackItem>>, cb: LibraryCallbacks) {
     LoadBox(tracks, "this genre") { list ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = ListEnd) {
+            item("back") { DetailBack(cb) }
             item("head") {
                 Column(Modifier.padding(Space.lg)) {
                     Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = CircleShape) {
@@ -651,7 +668,7 @@ fun GenreScreen(name: String, tracks: Loaded<List<TrackItem>>, cb: LibraryCallba
                         )
                     }
                     Spacer(Modifier.height(Space.sm))
-                    Text("${list.size} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(count(list.size, "track"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item("actions") { PlayShuffleRow(list, cb) }
@@ -688,7 +705,9 @@ fun SearchScreen(
 ) {
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    if (autoFocus) LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // Focus once on first arrival, not again when coming back from a result.
+    var focusedOnce by rememberSaveable { mutableStateOf(false) }
+    if (autoFocus && !focusedOnce) LaunchedEffect(Unit) { focusedOnce = true; runCatching { focus.requestFocus() } }
     // Remember a search once the user acts on a result.
     val remembering = LibraryCallbacks(
         openAlbum = { onSearched(query); cb.openAlbum(it) },
@@ -700,6 +719,7 @@ fun SearchScreen(
         enqueue = cb.enqueue,
         playAlbum = cb.playAlbum,
         addServer = cb.addServer,
+        back = cb.back,
     )
     Column(Modifier.fillMaxSize()) {
         TextField(
@@ -740,8 +760,8 @@ fun SearchScreen(
                 if (g.artists.isNotEmpty()) {
                     item("ah") { SectionHeader("Artists") }
                     items(g.artists, key = { "a${it.id}" }) { a ->
-                        ListRow(a.name, "${a.albumCount} albums", onClick = { remembering.openArtist(a.id) },
-                            leading = { Box(Modifier.size(48.dp).clip(ArtistShape).background(MaterialTheme.colorScheme.tertiaryContainer)) })
+                        ListRow(a.name, count(a.albumCount.toLong(), "album"), onClick = { remembering.openArtist(a.id) },
+                            leading = { ArtistInitial(a.name) })
                     }
                 }
                 if (g.albums.isNotEmpty()) {

@@ -259,6 +259,9 @@ fun OfflineBanner(modifier: Modifier = Modifier) {
 
 // ---- rows ------------------------------------------------------------------
 
+/** "1 track", "2 tracks". */
+fun count(n: Number, noun: String): String = "$n $noun" + if (n.toLong() == 1L) "" else "s"
+
 /** Formats milliseconds as m:ss or h:mm:ss. */
 fun fmtTime(ms: ULong): String {
     val s = (ms / 1000uL).toLong()
@@ -289,6 +292,7 @@ fun ListRow(
     onClick: (() -> Unit)? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    supportingLines: Int = 1,
 ) {
     val bg = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
     Row(
@@ -312,7 +316,7 @@ fun ListRow(
             )
             if (!supporting.isNullOrEmpty()) {
                 Text(
-                    supporting, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    supporting, style = MaterialTheme.typography.bodyMedium, maxLines = supportingLines, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

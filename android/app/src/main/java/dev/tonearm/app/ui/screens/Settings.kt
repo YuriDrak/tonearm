@@ -173,7 +173,7 @@ fun SettingsScreen(
                     }
                 }
                 SwitchRow(
-                    "Colours from wallpaper", "Off: Tonearm's amber. Album art still tints Now Playing.",
+                    "Colours from wallpaper", "When off, Tonearm uses its own amber. Album art always tints Now Playing.",
                     appearance.dynamicColor, { setAppearance(appearance.copy(dynamicColor = it)) },
                     enabled = android.os.Build.VERSION.SDK_INT >= 31,
                 )
@@ -251,12 +251,12 @@ fun ServersRoute(actions: Actions, onBack: () -> Unit, onChanged: () -> Unit) {
                 is Load.Failed -> dev.tonearm.app.ui.components.ErrorState(s.message, sources.retry, what = "servers")
                 is Load.Ready -> SettingsGroup {
                     if (s.value.isEmpty()) {
-                        ListRow("No servers yet", "Add a Navidrome or Jellyfin server to stream your library.")
+                        ListRow("No servers yet", "Add a Navidrome or Jellyfin server to stream your library.", supportingLines = 3)
                     }
                     s.value.forEach { src ->
                         ListRow(
                             src.name,
-                            "${kindLabel(src.kind)} · ${src.trackCount} tracks · ${src.lastSync.ifEmpty { "never synced" }}",
+                            "${kindLabel(src.kind)} · ${dev.tonearm.app.ui.components.count(src.trackCount.toLong(), "track")} · ${src.lastSync.ifEmpty { "never synced" }}",
                             leading = { Icon(TIcons.Server, null) },
                             trailing = {
                                 IconButton(onClick = { removing = src }) { Icon(TIcons.Delete, contentDescription = "Remove ${src.name}") }
@@ -439,7 +439,7 @@ fun DevicesRoute(actions: Actions, onBack: () -> Unit) {
                         )
                     }
                 }
-                if (hub.isNotEmpty()) ListRow("Hub", hub, leading = { Icon(TIcons.Server, null) })
+                if (hub.isNotEmpty()) ListRow("Hub", hub.replaceFirstChar { it.uppercase() }, leading = { Icon(TIcons.Server, null) })
             }
         }
         item { SectionHeader("On your network") }

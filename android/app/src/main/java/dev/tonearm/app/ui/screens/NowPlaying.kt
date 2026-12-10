@@ -13,7 +13,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -368,7 +367,7 @@ fun NowPlayingScreen(
                         Cover(
                             ArtRef.Current, key = np.title + np.album,
                             // Rounded square when paused, a 12-lobe scallop while playing.
-                            shape = ScallopShape(12f, 0.035f * lobes, squareness = 1f - lobes * 0.85f),
+                            shape = ScallopShape(12f, 0.022f * lobes, squareness = 1f - lobes),
                         )
                     }
                 }
@@ -507,7 +506,7 @@ fun QueueList(queue: List<QueueEntry>, cb: PlayerCallbacks, modifier: Modifier =
     Column(modifier) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.lg), verticalAlignment = Alignment.CenterVertically) {
             Text("Queue", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).semantics { heading() })
-            Text("${queue.size} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(dev.tonearm.app.ui.components.count(queue.size, "track"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = { saving = true }, enabled = queue.isNotEmpty()) { Text("Save as playlist") }
         }
         if (queue.isEmpty()) {
@@ -546,7 +545,8 @@ fun QueueList(queue: List<QueueEntry>, cb: PlayerCallbacks, modifier: Modifier =
                         onRemove = { cb.send(Command.Remove(e.uid)) },
                         handleModifier = Modifier.pointerInput(e.uid) {
                             rowPx = size.height.coerceAtLeast(1)
-                            detectDragGesturesAfterLongPress(
+                            // The handle is a dedicated target: it drags at once, no long press.
+                            detectVerticalDragGestures(
                                 onDragStart = { dragging = e.uid; dragY = 0f; haptics.pickUp() },
                                 onDragEnd = {
                                     val from = latestQueue.indexOfFirst { it.uid == e.uid }
@@ -557,7 +557,7 @@ fun QueueList(queue: List<QueueEntry>, cb: PlayerCallbacks, modifier: Modifier =
                                 onDragCancel = { dragging = null; dragY = 0f; order = latestQueue },
                             ) { change, amount ->
                                 change.consume()
-                                dragY += amount.y
+                                dragY += amount
                                 // Swap with a neighbour once dragged past half a row.
                                 val idx = order.indexOfFirst { it.uid == e.uid }
                                 val row = rowPx * 1.2f

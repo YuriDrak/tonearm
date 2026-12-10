@@ -41,6 +41,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -147,6 +148,7 @@ private fun Shell(app: TonearmApp) {
             },
             playAlbum = { id -> actions.run("Couldn't play the album") { playTracks(albumTracks(id).map { it.id }, 0u) } },
             addServer = { nav.open(Tab.Settings, Route.Servers) },
+            back = { nav.pop() },
         )
     }
     val pcb = remember(nav) {
@@ -306,6 +308,9 @@ private fun Content(
 ) {
     val top = nav.top
     val back: () -> Unit = { nav.pop() }
+    // Keeps each page's saveable state (search query, scroll) while it is
+    // off screen, so going back or switching tabs returns to it as it was.
+    val saved = rememberSaveableStateHolder()
 
     @Composable
     fun root(t: Tab) = when (t) {
@@ -330,9 +335,9 @@ private fun Content(
     }
 
     @Composable
-    fun page(r: Route) {
+    fun pageBody(t: Tab, r: Route) {
         when (r) {
-            Route.Root -> root(nav.tab)
+            Route.Root -> root(t)
             is Route.Album -> AlbumRoute(r.id, lib)
             is Route.Artist -> ArtistRoute(r.id, lib)
             is Route.Playlist -> PlaylistRoute(r.id, lib)
@@ -344,17 +349,20 @@ private fun Content(
         }
     }
 
+    @Composable
+    fun page(t: Tab, r: Route) = saved.SaveableStateProvider("$t/$r") { pageBody(t, r) }
+
     // List and detail side by side on expanded widths.
     val twoPane = width == Width.Expanded && (nav.tab == Tab.Library || nav.tab == Tab.Settings)
     if (twoPane) {
         Row(Modifier.fillMaxSize()) {
-            Box(Modifier.width(400.dp).fillMaxHeight()) { root(nav.tab) }
+            Box(Modifier.width(400.dp).fillMaxHeight()) { saved.SaveableStateProvider("${nav.tab}/root") { root(nav.tab) } }
             VerticalDivider()
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 if (top == Route.Root) {
                     if (nav.tab == Tab.Library) DetailPlaceholder() else SoundRoute(null, actions, null, onOpen = { nav.push(Route.SoundEditor(it)) })
                 } else {
-                    AnimatedContent(top, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "detail") { page(it) }
+                    AnimatedContent(nav.tab to top, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "detail") { (t, r) -> page(t, r) }
                 }
             }
         }
@@ -372,7 +380,7 @@ private fun Content(
             }
         },
         label = "nav",
-    ) { (_, r) -> page(r) }
+    ) { (t, r) -> page(t, r) }
 }
 
 /** On expanded widths, picking another settings page replaces the open one. */
