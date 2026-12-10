@@ -34,7 +34,7 @@ fn upsert_artist(c: &Connection, provider: ProviderId, name: &str) -> Result<Art
     let name = norm(name);
     let id: i64 = c.query_row(
         "INSERT INTO artist (provider_id, name, name_key, sort_key) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (provider_id, name_key) DO UPDATE SET name = excluded.name
+         ON CONFLICT (provider_id, name_key) DO UPDATE SET name = excluded.name, sort_key = excluded.sort_key
          RETURNING id",
         params![provider.0, name, name_key(&name), sort_key(&name)],
         |r| r.get(0),
@@ -51,7 +51,7 @@ fn upsert_genre(c: &Connection, provider: ProviderId, name: &str) -> Result<Genr
     let name = norm(name);
     let id: i64 = c.query_row(
         "INSERT INTO genre (provider_id, name, name_key, sort_key) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (provider_id, name_key) DO UPDATE SET name = excluded.name
+         ON CONFLICT (provider_id, name_key) DO UPDATE SET name = excluded.name, sort_key = excluded.sort_key
          RETURNING id",
         params![provider.0, name, name_key(&name), sort_key(&name)],
         |r| r.get(0),

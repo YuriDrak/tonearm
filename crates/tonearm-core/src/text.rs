@@ -24,8 +24,31 @@ fn fold(s: &str) -> String {
     norm(s).to_lowercase()
 }
 
+/// Removes diacritics and spells out letters that have no decomposition
+/// ("Søren" sorts with "Soren", "Straße" with "Strasse").
 fn strip_marks(s: &str) -> String {
-    s.nfd().filter(|c| !is_combining_mark(*c)).nfc().collect()
+    let mut out = String::with_capacity(s.len());
+    for c in s.nfd().filter(|c| !is_combining_mark(*c)) {
+        match c {
+            'ø' => out.push('o'),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'ß' => out.push_str("ss"),
+            'đ' | 'ð' => out.push('d'),
+            'ł' => out.push('l'),
+            'þ' => out.push_str("th"),
+            'ı' => out.push('i'),
+            c => out.push(c),
+        }
+    }
+    out.nfc().collect()
+}
+
+/// Drops leading punctuation ("...I Care", "(What's the Story)", "'Til")
+/// unless nothing would be left.
+fn trim_leading_punctuation(s: &str) -> &str {
+    let t = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if t.is_empty() { s } else { t }
 }
 
 /// Identity key: normalised and lower-cased (diacritics are kept, since
@@ -40,7 +63,7 @@ pub fn sort_key(s: &str) -> String {
 }
 
 pub fn sort_key_with(s: &str, articles: &[&str]) -> String {
-    let folded = strip_marks(&fold(s));
+    let folded = strip_marks(trim_leading_punctuation(&fold(s)));
     for a in articles {
         if let Some(rest) = folded.strip_prefix(a)
             && let Some(rest) = rest.strip_prefix(' ')
@@ -97,6 +120,14 @@ mod tests {
         assert_eq!(sort_key("L'Amour"), "amour");
         assert_eq!(sort_key("The"), "the", "a bare article is kept");
         assert_eq!(sort_key("Theory of a Deadman"), "theory of a deadman");
+        assert_eq!(sort_key("Søren Bebe Trio"), "soren bebe trio");
+        assert_eq!(sort_key("Straße"), "strasse");
+        assert_eq!(
+            sort_key("...I Care Because You Do"),
+            "i care because you do"
+        );
+        assert_eq!(sort_key("…I Care Because You Do"), "i care because you do");
+        assert_eq!(sort_key("♡"), "♡", "symbol-only titles keep their key");
     }
 
     #[test]

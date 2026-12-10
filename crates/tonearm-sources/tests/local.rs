@@ -210,7 +210,11 @@ fn rescans_read_only_changed_files_and_keep_user_data() {
     touch_later(&paths[1], 5).unwrap();
 
     let r = run(&db, p, SyncMode::Differential);
-    assert_eq!((r.unchanged, r.updated), (5, 1), "{r:?}");
+    assert_eq!(
+        (r.unchanged, r.updated),
+        (4, 2),
+        "the changed file's folder is re-read: {r:?}"
+    );
     let after = db.find_track(p, &rid).unwrap().unwrap();
     assert_eq!(after.id, before.id);
     assert_eq!(after.title, "Something (2019 Mix)");
@@ -344,7 +348,7 @@ fn cancelled_scan_keeps_progress_and_never_deletes() {
     for i in 0..450 {
         track(
             dir.path(),
-            &format!("many/{i:03}.flac"),
+            &format!("many/{:02}/{i:03}.flac", i / 25),
             0.1,
             &Tags::basic(&format!("T{i}"), "A", "Al"),
         );
@@ -421,6 +425,72 @@ fn tag_options_change_interpretation() {
         .unwrap()
         .len();
     assert_eq!(n, 2, "split by folder");
+}
+
+#[test]
+fn folders_without_album_artist_tags_stay_one_album() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // A soundtrack tagged only with track artists.
+    for (i, artist) in ["Composer A", "Composer B", "Composer A", "Composer C & D"]
+        .iter()
+        .enumerate()
+    {
+        let mut t = Tags::basic(&format!("Cue {i}"), artist, "Game OST");
+        t.track = Some(i as u32 + 1);
+        track(root, &format!("OST/{i:02}.flac"), 0.2, &t);
+    }
+    // One artist plus guests on one track; no album-artist tags either.
+    let mut a = Tags::basic("One", "Solo", "Solo Album");
+    a.track = Some(1);
+    track(root, "Solo/01.flac", 0.2, &a);
+    let mut b = Tags::basic("Two", "Solo; Guest", "Solo Album");
+    b.track = Some(2);
+    track(root, "Solo/02.flac", 0.2, &b);
+    // Only one track carries the album artist.
+    let mut c = Tags::basic("Tagged", "Band", "Partial");
+    c.album_artists = vec!["Band".into()];
+    track(root, "Partial/01.flac", 0.2, &c);
+    track(
+        root,
+        "Partial/02.flac",
+        0.2,
+        &Tags::basic("Untagged", "Band feat. X", "Partial"),
+    );
+
+    let db = Database::open_in_memory().unwrap();
+    let p = provider(&db, &config(&[root]));
+    run(&db, p, SyncMode::Differential);
+    let albums = db
+        .albums(&all(), AlbumSort::Title, SortOrder::Asc, Page::first(10))
+        .unwrap();
+    let summary: Vec<(String, String, bool)> = albums
+        .iter()
+        .map(|a| (a.title.clone(), a.artist_display.clone(), a.compilation))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("Game OST".into(), "Various Artists".into(), true),
+            ("Partial".into(), "Band".into(), false),
+            ("Solo Album".into(), "Solo".into(), false),
+        ]
+    );
+}
+
+#[test]
+fn older_libraries_are_rescanned_once() {
+    let dir = tempfile::tempdir().unwrap();
+    library(dir.path());
+    let db = Database::open_in_memory().unwrap();
+    let p = provider(&db, &config(&[dir.path()]));
+    run(&db, p, SyncMode::Differential);
+    // A library written by the previous scanner has no revision.
+    let mut state = db.sync_state(p).unwrap();
+    state.cursor = None;
+    db.set_sync_state(p, &state).unwrap();
+    assert_eq!(run(&db, p, SyncMode::Differential).updated, 6);
+    assert_eq!(run(&db, p, SyncMode::Differential).unchanged, 6);
 }
 
 #[test]
