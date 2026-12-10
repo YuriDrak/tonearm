@@ -149,7 +149,7 @@ async fn serve<B: PlayerBackend>(
     let pairing = args.pair_minutes.or(first_run.then_some(10));
     if let Some(mins) = pairing {
         let code = server.open_pairing_window(Duration::from_secs(mins * 60));
-        println!("Pairing code: {code}  (valid {mins} minutes; enter it on each device)");
+        println!("Pairing code: {code}  (valid {mins} minutes; pairs one device)");
     }
 
     let _advert = if args.discovery {
@@ -181,7 +181,7 @@ async fn serve<B: PlayerBackend>(
                 _ = &mut shutdown => break,
                 _ = usr1.recv() => {
                     let code = server.open_pairing_window(Duration::from_secs(600));
-                    println!("Pairing code: {code}  (valid 10 minutes; enter it on each device)");
+                    println!("Pairing code: {code}  (valid 10 minutes; pairs one device)");
                     tracing::info!("pairing window opened");
                 }
             }
