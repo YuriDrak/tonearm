@@ -20,6 +20,7 @@ use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Tr
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase};
+use tonearm_dsp::output_format::ResamplerQuality;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -55,9 +56,9 @@ struct Resamp {
 }
 
 impl Resamp {
-    fn new(src: u32, dst: u32) -> Result<Self, DecodeError> {
+    fn new(src: u32, dst: u32, sinc_len: usize) -> Result<Self, DecodeError> {
         let ratio = f64::from(dst) / f64::from(src);
-        let params = SincInterpolationParameters::new(128, WindowFunction::Blackman2);
+        let params = SincInterpolationParameters::new(sinc_len, WindowFunction::Blackman2);
         let inner = Async::<f32>::new_sinc(ratio, 1.0, &params, 1024, CHANNELS, FixedAsync::Input)
             .map_err(|e| DecodeError::Failed(format!("resampler: {e}")))?;
         let delay = inner.output_delay();
@@ -190,6 +191,16 @@ impl Decoder {
         extension: Option<&str>,
         out_rate: u32,
     ) -> Result<Self, DecodeError> {
+        Self::open_with_quality(source, extension, out_rate, ResamplerQuality::default())
+    }
+
+    /// [`Decoder::open`] with a resampler quality (A16.8).
+    pub fn open_with_quality(
+        source: Box<dyn MediaSource>,
+        extension: Option<&str>,
+        out_rate: u32,
+        quality: ResamplerQuality,
+    ) -> Result<Self, DecodeError> {
         let mss = MediaSourceStream::new(source, Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = extension {
@@ -224,7 +235,7 @@ impl Decoder {
         let resampler = if src_rate == out_rate {
             None
         } else {
-            Some(Resamp::new(src_rate, out_rate)?)
+            Some(Resamp::new(src_rate, out_rate, quality.sinc_len())?)
         };
         Ok(Decoder {
             format,

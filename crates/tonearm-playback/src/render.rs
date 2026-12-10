@@ -14,6 +14,15 @@
 //!   current one fades out over its last `fade_out` frames; both fades end
 //!   together at the end of the current track (A16 §5).
 //! * **Transport fades** — short ramps on pause/resume/seek/skip to avoid clicks.
+//!   Stop, skip and seek while playing first fade the current audio out, then
+//!   apply the command (commands arriving meanwhile are queued in order).
+//! * **Smart fades** — with crossfade on, the decoders analyse each track's
+//!   RMS envelope ahead of playback; the crossfade then ends where the
+//!   outgoing track's quiet tail starts and the incoming track skips its
+//!   leading silence. Without analysis it falls back to the fixed fades.
+//!
+//! After the mix (ARCHITECTURE.md §7.4): skip silence → speed/pitch → DSP
+//! chain → output ring. ReplayGain is a per-voice gain applied before the mix.
 
 use crate::CHANNELS;
 use crate::curves::{Curve, Envelope};
@@ -21,10 +30,38 @@ use crate::output::OutputShared;
 use crate::pool::{Chunk, RenderSide};
 use rtrb::{Consumer, Producer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
+use tonearm_dsp::Chain;
+use tonearm_dsp::silence::SilenceSkipper;
+use tonearm_dsp::stretch::Tempo;
 
 pub(crate) const BLOCK: usize = 256;
+
+/// Commands held while the current audio fades out before a stop/skip/seek.
+const DEFERRED: usize = 32;
+/// Input→output frame checkpoints kept for note timing.
+const CHECKPOINTS: usize = 128;
+/// When a smart-fade tail is learned too late, fade out over at least this long.
+const LATE_TAIL_FADE_MS: u64 = 1500;
+
+/// Speed/pitch and skip-silence settings shared with the controller (atomics).
+#[derive(Debug)]
+pub(crate) struct TempoShared {
+    pub speed_bits: AtomicU32,
+    pub pitch_bits: AtomicU32,
+    pub skip_silence: AtomicBool,
+}
+
+impl Default for TempoShared {
+    fn default() -> Self {
+        TempoShared {
+            speed_bits: AtomicU32::new(1.0f32.to_bits()),
+            pitch_bits: AtomicU32::new(0.0f32.to_bits()),
+            skip_silence: AtomicBool::new(false),
+        }
+    }
+}
 
 /// Notes waiting for the device to play the audio they refer to.
 const PENDING: usize = 64;
@@ -38,6 +75,7 @@ pub(crate) struct FrameTransitions {
     pub out_curve: Curve,
     pub in_curve: Curve,
     pub transport: u64,
+    pub smart: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,6 +87,7 @@ pub(crate) enum RenderCmd {
         generation: u32,
         start_frame: u64,
         play: bool,
+        gain: f32,
     },
     /// Arm `slot` as the next voice.
     Prepare {
@@ -56,6 +95,7 @@ pub(crate) enum RenderCmd {
         key: u64,
         generation: u32,
         allow_crossfade: bool,
+        gain: f32,
     },
     Unprepare {
         slot: usize,
@@ -114,6 +154,16 @@ pub(crate) struct Published {
     pub totals: [AtomicU64; 2],
     /// Per-slot generation the total belongs to.
     pub total_gens: [AtomicU64; 2],
+    /// Smart fades: first audible frame (`u64::MAX` = unknown) and generation.
+    pub leads: [AtomicU64; 2],
+    pub lead_gens: [AtomicU64; 2],
+    /// Smart fades: frame where the quiet tail starts (`u64::MAX` = none/unknown).
+    pub tails: [AtomicU64; 2],
+    pub tail_gens: [AtomicU64; 2],
+    /// Generation each slot's decoder is working on (analysis threads stop when it moves on).
+    pub load_gens: [AtomicU64; 2],
+    /// Smart fades are on: decoders also analyse whole local tracks in the background.
+    pub smart: AtomicBool,
 }
 
 enum Read {
@@ -139,6 +189,12 @@ struct Voice {
     xfade_started: bool,
     /// `Started` was noted (on the first frame actually rendered).
     announced: bool,
+    /// ReplayGain (linear, 1.0 = none).
+    rg: f32,
+    /// Smart fade: where this track's transition ends, fixed once known.
+    smart_end: Option<u64>,
+    /// Leading frames still to discard (smart fade lead-in trim).
+    skip_left: u64,
 }
 
 impl Voice {
@@ -159,6 +215,9 @@ impl Voice {
             env: None,
             xfade_started: false,
             announced: false,
+            rg: 1.0,
+            skip_left: 0,
+            smart_end: None,
         }
     }
 
@@ -183,6 +242,8 @@ impl Voice {
         self.env = None;
         self.xfade_started = false;
         self.announced = false;
+        self.skip_left = 0;
+        self.smart_end = None;
     }
 
     fn disarm(&mut self) {
@@ -218,6 +279,13 @@ impl Voice {
                 }
             }
             let c = self.chunk.as_ref().expect("set above");
+            if self.skip_left > 0 && self.pos < c.frames * CHANNELS {
+                let n = ((c.frames * CHANNELS - self.pos) / CHANNELS).min(self.skip_left as usize);
+                self.pos += n * CHANNELS;
+                self.skip_left -= n as u64;
+                self.played += n as u64;
+                continue;
+            }
             if self.pos < c.frames * CHANNELS {
                 let (l, r) = (c.data[self.pos], c.data[self.pos + 1]);
                 self.pos += CHANNELS;
@@ -229,11 +297,12 @@ impl Voice {
 
     #[inline]
     fn gain(&mut self) -> f32 {
-        match &mut self.env {
+        let g = match &mut self.env {
             Some(e) if !e.finished() => e.next(),
             Some(e) => e.final_gain(),
             None => 1.0,
-        }
+        };
+        g * self.rg
     }
 }
 
@@ -271,9 +340,27 @@ pub(crate) struct Render {
     /// The voice that ended at the last transition: `(key, frames played)`.
     /// Its tail may still be in the output ring, which `publish` accounts for.
     previous: Option<(u64, u64)>,
+    dsp: Chain,
+    tempo: Tempo,
+    tempo_shared: Arc<TempoShared>,
+    skip: SilenceSkipper,
+    rate: u32,
+    /// Processed audio on its way to the ring.
+    stage: [f32; BLOCK * CHANNELS],
+    /// Frames rendered by the mixer (input side of the variable-rate stages).
+    in_produced: u64,
+    /// `(input frames, output frames)` after each block, for note timing.
+    checkpoints: [(u64, u64); CHECKPOINTS],
+    cp_head: usize,
+    cp_len: usize,
+    /// Commands waiting for the stop/skip/seek fade-out to finish.
+    deferred: [Option<RenderCmd>; DEFERRED],
+    deferred_len: usize,
+    deferring: bool,
 }
 
 impl Render {
+    #[allow(clippy::too_many_arguments)] // one-time wiring of the engine's rings and shared state
     pub fn new(
         slots: [RenderSide; 2],
         cmds: Consumer<RenderCmd>,
@@ -282,6 +369,9 @@ impl Render {
         published: Arc<Published>,
         output: Arc<OutputShared>,
         tr: FrameTransitions,
+        dsp: Chain,
+        tempo_shared: Arc<TempoShared>,
+        rate: u32,
     ) -> Self {
         let [a, b] = slots;
         let out_capacity = out.buffer().capacity();
@@ -305,6 +395,19 @@ impl Render {
             pending_head: 0,
             pending_len: 0,
             previous: None,
+            dsp,
+            tempo: Tempo::new(rate, CHANNELS),
+            tempo_shared,
+            skip: SilenceSkipper::new(rate),
+            rate,
+            stage: [0.0; BLOCK * CHANNELS],
+            in_produced: 0,
+            checkpoints: [(0, 0); CHECKPOINTS],
+            cp_head: 0,
+            cp_len: 0,
+            deferred: [None; DEFERRED],
+            deferred_len: 0,
+            deferring: false,
         }
     }
 
@@ -316,7 +419,7 @@ impl Render {
             self.release_one();
         }
         let i = (self.pending_head + self.pending_len) % PENDING;
-        self.pending[i] = (self.produced + self.cursor, n);
+        self.pending[i] = (self.in_produced + self.cursor, n);
         self.pending_len += 1;
     }
 
@@ -341,11 +444,55 @@ impl Render {
         }
     }
 
+    /// Output frame at which input frame `s` is heard (interpolated between
+    /// the checkpoints recorded after each block).
+    fn out_frame(&self, s: u64) -> u64 {
+        let mut prev = (0u64, 0u64);
+        for k in 0..self.cp_len {
+            let (i, o) = self.checkpoints[(self.cp_head + k) % CHECKPOINTS];
+            if i >= s {
+                if i == prev.0 {
+                    return o;
+                }
+                let t = (s.saturating_sub(prev.0)) as f64 / (i - prev.0) as f64;
+                return prev.1 + ((o.saturating_sub(prev.1)) as f64 * t) as u64;
+            }
+            prev = (i, o);
+        }
+        // Newer than every checkpoint: not rendered yet (cannot happen) — hold it.
+        if self.cp_len == 0 { s } else { u64::MAX }
+    }
+
+    /// Discards what speed/pitch still holds; notes that pointed into it are
+    /// heard once the device reaches what was actually produced.
+    fn drop_tempo(&mut self) {
+        self.tempo.reset();
+        let limit = self.produced + self.tempo.available() as u64 + self.dsp.latency() as u64;
+        for k in 0..self.cp_len {
+            let cp = &mut self.checkpoints[(self.cp_head + k) % CHECKPOINTS];
+            cp.1 = cp.1.min(limit);
+        }
+    }
+
+    fn checkpoint(&mut self) {
+        let out =
+            self.produced + self.tempo.buffered_out().round() as u64 + self.dsp.latency() as u64;
+        let i = (self.cp_head + self.cp_len) % CHECKPOINTS;
+        self.checkpoints[i] = (self.in_produced, out);
+        if self.cp_len < CHECKPOINTS {
+            self.cp_len += 1;
+        } else {
+            self.cp_head = (self.cp_head + 1) % CHECKPOINTS;
+        }
+    }
+
     /// Releases the notes whose audio the device has reached.
     fn flush_notes(&mut self) {
         let heard = self.output.frames_out.load(Ordering::Relaxed);
         let failed = self.output.failed.load(Ordering::Relaxed);
-        while self.pending_len > 0 && (failed || self.pending[self.pending_head].0 <= heard) {
+        while self.pending_len > 0
+            && (failed || self.out_frame(self.pending[self.pending_head].0) <= heard)
+        {
             self.release_one();
         }
     }
@@ -355,6 +502,41 @@ impl Render {
         let generation = self.published.total_gens[slot].load(Ordering::Acquire);
         let t = self.published.totals[slot].load(Ordering::Acquire);
         (generation == u64::from(v.generation) && t != u64::MAX).then_some(t)
+    }
+
+    /// Smart-fade data for `slot`'s current generation.
+    fn smart_point(&self, slot: usize, tail: bool) -> Option<u64> {
+        let (vals, gens) = if tail {
+            (&self.published.tails, &self.published.tail_gens)
+        } else {
+            (&self.published.leads, &self.published.lead_gens)
+        };
+        let g = gens[slot].load(Ordering::Acquire);
+        let v = vals[slot].load(Ordering::Acquire);
+        (g == u64::from(self.voices[slot].generation) && v != u64::MAX).then_some(v)
+    }
+
+    /// Where the current track's crossfade should end.
+    fn transition_end(&mut self, slot: usize) -> Option<u64> {
+        let total = self.total(slot)?;
+        if let Some(end) = self.voices[slot].smart_end {
+            return Some(end.min(total));
+        }
+        if self.tr.smart
+            && let Some(tail) = self.smart_point(slot, true)
+        {
+            let played = self.voices[slot].played;
+            let end = if tail >= played + self.tr.fade_out {
+                tail
+            } else {
+                // Learned late: leave a short fade from here rather than jumping.
+                let late = LATE_TAIL_FADE_MS * u64::from(self.rate) / 1000;
+                played + late.max(self.tr.fade_out)
+            };
+            self.voices[slot].smart_end = Some(end);
+            return Some(end.min(total));
+        }
+        Some(total)
     }
 
     fn end_current(&mut self, reason: EndReason) {
@@ -378,7 +560,10 @@ impl Render {
                 generation,
                 start_frame,
                 play,
+                gain,
             } => {
+                self.drop_tempo();
+                self.skip.reset();
                 let other = 1 - slot;
                 if self.current.is_some() {
                     self.end_current(EndReason::Skipped);
@@ -388,6 +573,7 @@ impl Render {
                 let tr = self.tr.transport;
                 let v = &mut self.voices[slot];
                 v.reset(key, generation, start_frame);
+                v.rg = gain;
                 v.started = true;
                 v.env = (tr > 0).then(|| Envelope::new(Curve::Linear, true, tr));
                 self.current = Some(slot);
@@ -403,11 +589,13 @@ impl Render {
                 key,
                 generation,
                 allow_crossfade,
+                gain,
             } => {
                 if Some(slot) != self.current {
                     let v = &mut self.voices[slot];
                     v.reset(key, generation, 0);
                     v.allow_crossfade = allow_crossfade;
+                    v.rg = gain;
                 }
             }
             RenderCmd::Unprepare { slot } => {
@@ -422,6 +610,8 @@ impl Render {
             } => {
                 if Some(slot) == self.current {
                     self.previous = None;
+                    self.drop_tempo();
+                    self.skip.reset();
                     self.output.expecting.store(false, Ordering::Relaxed);
                     let tr = self.tr.transport;
                     let v = &mut self.voices[slot];
@@ -458,11 +648,62 @@ impl Render {
                 }
                 self.transport = Transport::Stopped;
                 self.output.expecting.store(false, Ordering::Relaxed);
+                self.drop_tempo();
+                self.skip.reset();
             }
             RenderCmd::Transitions(t) => self.tr = t,
             RenderCmd::Shutdown => return false,
         }
         true
+    }
+
+    /// Takes a command: applied now, or queued behind a fade-out when it
+    /// would cut audible playback (stop, skip, seek).
+    fn accept(&mut self, cmd: RenderCmd) -> bool {
+        if matches!(cmd, RenderCmd::Shutdown) {
+            return false;
+        }
+        if self.deferring {
+            if self.deferred_len == DEFERRED {
+                self.apply_deferred();
+            } else {
+                self.deferred[self.deferred_len] = Some(cmd);
+                self.deferred_len += 1;
+                return true;
+            }
+        }
+        let cuts = matches!(
+            cmd,
+            RenderCmd::Activate { .. } | RenderCmd::Seek { .. } | RenderCmd::Stop
+        );
+        if cuts
+            && self.transport == Transport::Playing
+            && self.current.is_some()
+            && self.tr.transport > 0
+        {
+            self.master = Envelope::new(Curve::Linear, false, self.tr.transport);
+            self.master_on = true;
+            self.deferring = true;
+            self.deferred[0] = Some(cmd);
+            self.deferred_len = 1;
+            return true;
+        }
+        self.handle(cmd)
+    }
+
+    /// The fade-out finished: apply the held commands in order.
+    fn apply_deferred(&mut self) {
+        self.deferring = false;
+        // Fade back in unless a command sets its own ramp (Activate/Play do).
+        self.master = Envelope::new(Curve::Linear, true, self.tr.transport.max(1));
+        self.master_on = true;
+        let n = self.deferred_len;
+        self.deferred_len = 0;
+        for i in 0..n {
+            if let Some(c) = self.deferred[i].take() {
+                self.handle(c);
+            }
+        }
     }
 
     fn set_playing(&mut self) {
@@ -480,8 +721,22 @@ impl Render {
     fn paused(&mut self) {
         self.transport = Transport::Paused;
         self.master_on = false;
+        // The faded-out remainder inside speed/pitch is silent: drop it.
+        self.drop_tempo();
         self.output.expecting.store(false, Ordering::Relaxed);
         self.note(RenderNote::Paused);
+    }
+
+    fn sync_settings(&mut self) {
+        let speed = f32::from_bits(self.tempo_shared.speed_bits.load(Ordering::Relaxed));
+        let pitch = f32::from_bits(self.tempo_shared.pitch_bits.load(Ordering::Relaxed));
+        self.tempo.set(speed, pitch);
+        self.skip
+            .set_enabled(self.tempo_shared.skip_silence.load(Ordering::Relaxed));
+    }
+
+    fn producing(&self) -> bool {
+        matches!(self.transport, Transport::Playing | Transport::Pausing) && self.current.is_some()
     }
 
     /// Main loop. Returns on `Shutdown`.
@@ -489,27 +744,64 @@ impl Render {
         loop {
             self.flush_notes();
             while let Ok(cmd) = self.cmds.pop() {
-                if !self.handle(cmd) {
+                if !self.accept(cmd) {
                     return;
                 }
             }
-            let producing = matches!(self.transport, Transport::Playing | Transport::Pausing)
-                && self.current.is_some();
-            if !producing || self.out.slots() < BLOCK * CHANNELS {
+            self.sync_settings();
+            if self.deferring && (self.master.finished() || !self.producing()) {
+                self.apply_deferred();
+            }
+            if !self.producing() {
+                // End of the queue: let speed/pitch release what it still holds.
+                self.tempo.finish();
+                self.tempo.pump();
+            }
+            if !self.producing() && self.tempo.available() == 0 {
+                // Plans still arrive while idle (the chain polls on every call).
+                self.dsp.process(&mut [], CHANNELS);
                 std::thread::park_timeout(Duration::from_millis(2));
                 continue;
             }
-            let frames = self.render_block();
-            self.cursor = 0;
-            for &s in &self.block[..frames * CHANNELS] {
+            if self.out.slots() < BLOCK * CHANNELS {
+                std::thread::park_timeout(Duration::from_millis(2));
+                continue;
+            }
+            // Mix input blocks until a full output block is ready.
+            let mut rendered_any = false;
+            while self.tempo.available() < BLOCK
+                && self.producing()
+                && self.tempo.free_input() >= BLOCK
+            {
+                let frames = self.render_block();
+                self.cursor = 0;
+                if frames == 0 {
+                    break;
+                }
+                rendered_any = true;
+                let kept = self
+                    .skip
+                    .process(&mut self.block[..frames * CHANNELS], CHANNELS);
+                let taken = self.tempo.push(&self.block[..kept * CHANNELS]);
+                debug_assert_eq!(taken, kept);
+                self.in_produced += frames as u64;
+                self.checkpoint();
+                if self.deferring && self.master.finished() {
+                    self.apply_deferred();
+                }
+            }
+            let want = (self.out.slots() / CHANNELS).min(BLOCK);
+            let n = self.tempo.pull(&mut self.stage[..want * CHANNELS]);
+            self.dsp.process(&mut self.stage[..n * CHANNELS], CHANNELS);
+            for &s in &self.stage[..n * CHANNELS] {
                 let _ = self.out.push(s);
             }
-            self.produced += frames as u64;
-            if frames > 0 && self.transport == Transport::Playing {
+            self.produced += n as u64;
+            if n > 0 && self.transport == Transport::Playing {
                 self.output.expecting.store(true, Ordering::Relaxed);
             }
             self.publish();
-            if frames == 0 {
+            if n == 0 && !rendered_any && !(self.deferring && self.master.finished()) {
                 std::thread::park_timeout(Duration::from_millis(2));
             }
         }
@@ -518,7 +810,9 @@ impl Render {
     fn publish(&self) {
         if let Some(c) = self.current {
             let v = &self.voices[c];
-            let buffered = ((self.out_capacity - self.out.slots()) / CHANNELS) as u64;
+            let ring = ((self.out_capacity - self.out.slots()) / CHANNELS) as f64;
+            let buffered = ((ring + self.tempo.buffered_out() + self.dsp.latency() as f64)
+                * self.tempo.speed()) as u64;
             let (key, frames) = match self.previous {
                 // Still hearing the tail of the previous track.
                 Some((key, played)) if v.played < buffered => {
@@ -539,12 +833,15 @@ impl Render {
             let Some(c) = self.current else { break };
             let nx = 1 - c;
 
+            if self.deferring && self.master.finished() {
+                break; // the fade-out before a stop/skip/seek is complete
+            }
             // Crossfade triggers, evaluated per frame so they are sample-exact.
             if self.tr.crossfade
                 && self.voices[nx].armed
                 && self.voices[nx].allow_crossfade
                 && !self.voices[nx].started
-                && let Some(total) = self.total(c)
+                && let Some(total) = self.transition_end(c)
             {
                 let remaining = total.saturating_sub(self.voices[c].played);
                 let fade_in = self.tr.fade_in.max(1);
@@ -555,10 +852,34 @@ impl Render {
                     self.voices[c].xfade_started = true;
                 }
                 if remaining <= fade_in {
+                    let lead = if self.tr.smart {
+                        self.smart_point(nx, false).unwrap_or(0)
+                    } else {
+                        0
+                    };
                     let v = &mut self.voices[nx];
                     v.started = true;
+                    v.skip_left = lead;
                     v.env = Some(Envelope::new(self.tr.in_curve, true, remaining.max(1)));
                 }
+            }
+            // Smart fade: the outgoing track ends at the start of its quiet tail.
+            if self.tr.smart
+                && self.voices[nx].started
+                && self.voices[c].xfade_started
+                && let Some(end) = self.transition_end(c)
+                && self.voices[c].played >= end
+            {
+                let (key, rendered) = (self.voices[c].key, self.voices[c].rendered);
+                self.previous = Some((key, self.voices[c].played));
+                self.voices[c].disarm();
+                self.note(RenderNote::Ended {
+                    key,
+                    rendered,
+                    reason: EndReason::Finished,
+                });
+                self.current = Some(nx);
+                continue;
             }
 
             let (mut l, mut r);

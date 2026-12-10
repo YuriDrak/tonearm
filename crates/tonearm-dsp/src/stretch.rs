@@ -46,6 +46,11 @@ pub struct Tempo {
     out: Vec<f32>,
     out_len: usize,
     out_cap: usize,
+    /// `finish` was called (silence padding follows the real input).
+    finished: bool,
+    /// Frames ever appended to `out`, and the cap set by `finish`.
+    out_total: u64,
+    out_cap_total: u64,
 }
 
 impl Tempo {
@@ -82,6 +87,9 @@ impl Tempo {
             out: vec![0.0; out_cap * ch],
             out_len: 0,
             out_cap,
+            finished: false,
+            out_total: 0,
+            out_cap_total: u64::MAX,
         }
     }
 
@@ -104,8 +112,9 @@ impl Tempo {
         !self.engaged && self.speed == 1.0 && self.ratio == 1.0
     }
 
-    /// Drops buffered audio (track change, seek, stop). Re-enables pass-through
-    /// when speed and pitch are neutral.
+    /// Starts afresh at a discontinuity (track change, seek): drops input not
+    /// yet processed but keeps output already produced. Re-enables
+    /// pass-through when speed and pitch are neutral.
     pub fn reset(&mut self) {
         self.engaged = false;
         self.in_len = 0;
@@ -115,7 +124,47 @@ impl Tempo {
         self.ola.iter_mut().for_each(|v| *v = 0.0);
         self.mid_len = 0;
         self.rs_t = 0.0;
+        self.finished = false;
+        self.out_cap_total = u64::MAX;
+    }
+
+    /// [`Tempo::reset`] and also drops produced output.
+    pub fn clear(&mut self) {
+        self.reset();
         self.out_len = 0;
+    }
+
+    /// Input is over (end of queue): pads with silence so everything pushed
+    /// so far comes out. Idempotent until the next `push` or `reset`.
+    pub fn finish(&mut self) {
+        if self.finished || self.is_bypassed() {
+            return;
+        }
+        self.finished = true;
+        let expected = (self.buffered_out() - self.out_len as f64).round().max(0.0) as u64;
+        self.out_cap_total = self.out_total + expected;
+        let pad = (self.n + 2 * self.tol + (self.hop as f64 * MAX_TEMPO) as usize)
+            .min(self.in_cap - self.in_len);
+        let i = self.in_len * self.ch;
+        self.inbuf[i..i + pad * self.ch]
+            .iter_mut()
+            .for_each(|v| *v = 0.0);
+        self.in_len += pad;
+        // Flush the resampler's last frames too.
+        let m = self.mid_len * self.ch;
+        let extra = 4.min(self.mid.len() / self.ch - self.mid_len);
+        self.mid[m..m + extra * self.ch]
+            .iter_mut()
+            .for_each(|v| *v = 0.0);
+        self.mid_len += extra;
+        self.run();
+    }
+
+    /// More processing possible after `finish` (output room was short).
+    pub fn pump(&mut self) {
+        if self.finished {
+            self.run();
+        }
     }
 
     /// Frames of input `push` can take now.
@@ -149,9 +198,11 @@ impl Tempo {
             let o = self.out_len * ch;
             self.out[o..o + frames * ch].copy_from_slice(&input[..frames * ch]);
             self.out_len += frames;
+            self.out_total += frames as u64;
             return frames;
         }
         self.engaged = true;
+        self.finished = false;
         let i = self.in_len * ch;
         self.inbuf[i..i + frames * ch].copy_from_slice(&input[..frames * ch]);
         self.in_len += frames;
@@ -277,17 +328,30 @@ impl Tempo {
 
     fn resample(&mut self) {
         let ch = self.ch;
+        let allowed = self.out_cap_total.saturating_sub(self.out_total);
+        if allowed == 0 {
+            // Past the end of the real input: only padding is left.
+            self.mid_len = 0;
+            return;
+        }
         if self.ratio == 1.0 {
-            let frames = self.mid_len.min(self.out_cap - self.out_len);
+            let frames = self
+                .mid_len
+                .min(self.out_cap - self.out_len)
+                .min(allowed.min(usize::MAX as u64) as usize);
             let o = self.out_len * ch;
             self.out[o..o + frames * ch].copy_from_slice(&self.mid[..frames * ch]);
             self.out_len += frames;
+            self.out_total += frames as u64;
             self.mid.copy_within(frames * ch..self.mid_len * ch, 0);
             self.mid_len -= frames;
             return;
         }
         // Cubic Hermite around position t (needs t−1 .. t+2).
-        while self.rs_t + 3.0 < self.mid_len as f64 && self.out_len < self.out_cap {
+        while self.rs_t + 3.0 < self.mid_len as f64
+            && self.out_len < self.out_cap
+            && self.out_total < self.out_cap_total
+        {
             let i = self.rs_t.floor() as usize + 1;
             let x = (self.rs_t - self.rs_t.floor()) as f32;
             let o = self.out_len * ch;
@@ -302,6 +366,7 @@ impl Tempo {
                 self.out[o + c] = ((a * x + b) * x + cc) * x + p1;
             }
             self.out_len += 1;
+            self.out_total += 1;
             self.rs_t += self.ratio;
         }
         let drop = (self.rs_t.floor() as usize).min(self.mid_len);

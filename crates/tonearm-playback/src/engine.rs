@@ -9,7 +9,9 @@
 use crate::curves::Transitions;
 use crate::output::{Output, OutputError, OutputShared};
 use crate::pool;
-use crate::render::{EndReason, FrameTransitions, Published, Render, RenderCmd, RenderNote};
+use crate::render::{
+    EndReason, FrameTransitions, Published, Render, RenderCmd, RenderNote, TempoShared,
+};
 use crate::worker::{Worker, WorkerCmd, WorkerEvent};
 use crate::{CHANNELS, MediaOpener};
 use rtrb::RingBuffer;
@@ -18,6 +20,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use tonearm_dsp::DspConfig;
+use tonearm_dsp::output_format::ResamplerQuality;
 
 /// Something the engine can play.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +34,9 @@ pub struct PlayItem {
     pub extension: Option<String>,
     /// Whether a crossfade into this item is allowed (false for albums played in order, A03 §6).
     pub allow_crossfade: bool,
+    /// ReplayGain for this item in millibels (0 = none), resolved by the app
+    /// (`tonearm_dsp::replaygain`). Applied to this voice only, before the mix.
+    pub gain_mb: i32,
 }
 
 impl PlayItem {
@@ -39,6 +46,16 @@ impl PlayItem {
             locator: path.to_string_lossy().into_owned(),
             extension: path.extension().and_then(|e| e.to_str()).map(str::to_owned),
             allow_crossfade: true,
+            gain_mb: 0,
+        }
+    }
+
+    /// Linear gain for `gain_mb` (exactly 1.0 when 0).
+    pub fn gain(&self) -> f32 {
+        if self.gain_mb == 0 {
+            1.0
+        } else {
+            10f32.powf(self.gain_mb as f32 / 2000.0)
         }
     }
 }
@@ -89,6 +106,14 @@ pub struct EngineConfig {
     /// Output ring between render and device.
     pub output_buffer_ms: u32,
     pub transitions: Transitions,
+    /// Processing profile and global bypass (spec A16).
+    pub dsp: DspConfig,
+    pub dsp_bypass: bool,
+    /// Speed (0.5–3.0) and pitch (semitones, ±12).
+    pub speed: f32,
+    pub pitch: f32,
+    pub skip_silence: bool,
+    pub resampler: ResamplerQuality,
 }
 
 impl Default for EngineConfig {
@@ -97,6 +122,12 @@ impl Default for EngineConfig {
             prebuffer_ms: 3_000,
             output_buffer_ms: 150,
             transitions: Transitions::default(),
+            dsp: DspConfig::default(),
+            dsp_bypass: false,
+            speed: 1.0,
+            pitch: 0.0,
+            skip_silence: false,
+            resampler: ResamplerQuality::default(),
         }
     }
 }
@@ -122,6 +153,7 @@ enum Ctl {
     Stop,
     Seek(u64),
     Transitions(Transitions),
+    Dsp(Box<DspConfig>, bool),
     Shutdown,
 }
 
@@ -141,6 +173,7 @@ pub struct Engine {
     output: Box<dyn Output>,
     output_shared: Arc<OutputShared>,
     published: Arc<Published>,
+    tempo: Arc<TempoShared>,
     state: Arc<AtomicU8>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -183,6 +216,7 @@ fn frame_transitions(t: &Transitions, rate: u32) -> FrameTransitions {
         out_curve: t.out_curve,
         in_curve: t.in_curve,
         transport: frames_for(t.transport_fade_ms, rate),
+        smart: t.smart && t.crossfade,
     }
 }
 
@@ -206,10 +240,30 @@ impl Engine {
         let (cmd_tx, cmd_rx) = RingBuffer::<RenderCmd>::new(256);
         let (note_tx, note_rx) = RingBuffer::<RenderNote>::new(1024);
         let published = Arc::new(Published::default());
-        for t in &published.totals {
+        for t in published
+            .totals
+            .iter()
+            .chain(&published.leads)
+            .chain(&published.tails)
+        {
             t.store(u64::MAX, Ordering::Relaxed);
         }
+        published.smart.store(
+            cfg.transitions.smart && cfg.transitions.crossfade,
+            Ordering::Relaxed,
+        );
         let output_shared = Arc::new(OutputShared::default());
+        let (dsp_ctl, dsp_chain) = tonearm_dsp::chain(rate, &cfg.dsp, cfg.dsp_bypass);
+        let tempo = Arc::new(TempoShared::default());
+        tempo
+            .speed_bits
+            .store(cfg.speed.to_bits(), Ordering::Relaxed);
+        tempo
+            .pitch_bits
+            .store(cfg.pitch.to_bits(), Ordering::Relaxed);
+        tempo
+            .skip_silence
+            .store(cfg.skip_silence, Ordering::Relaxed);
 
         let render = Render::new(
             [r0, r1],
@@ -219,6 +273,9 @@ impl Engine {
             published.clone(),
             output_shared.clone(),
             frame_transitions(&cfg.transitions, rate),
+            dsp_chain,
+            tempo.clone(),
+            rate,
         );
         let mut threads = Vec::new();
         let render_thread = std::thread::Builder::new()
@@ -240,6 +297,7 @@ impl Engine {
                 events: wev_tx.clone(),
                 opener: opener.clone(),
                 rate,
+                quality: cfg.resampler,
                 published: published.clone(),
                 render: render_handle.clone(),
             };
@@ -270,6 +328,8 @@ impl Engine {
             next: None,
             last_state: PlayState::Stopped,
             wants_play: false,
+            dsp: dsp_ctl,
+            published: published.clone(),
         };
         threads.push(
             std::thread::Builder::new()
@@ -284,6 +344,7 @@ impl Engine {
                 output,
                 output_shared,
                 published,
+                tempo,
                 state,
                 threads,
             },
@@ -327,6 +388,27 @@ impl Engine {
     }
     pub fn set_transitions(&self, t: Transitions) {
         let _ = self.ctl.send(Ctl::Transitions(t));
+    }
+
+    /// Applies a processing profile (or the global bypass) without a gap.
+    pub fn set_dsp(&self, cfg: &DspConfig, bypass: bool) {
+        let _ = self.ctl.send(Ctl::Dsp(Box::new(cfg.clone()), bypass));
+    }
+
+    /// Speed (0.5–3.0) and pitch (semitones, ±12); 1.0 and 0 are bit-exact
+    /// from the next track change or seek.
+    pub fn set_tempo(&self, speed: f32, pitch_semitones: f32) {
+        self.tempo
+            .speed_bits
+            .store(speed.clamp(0.5, 3.0).to_bits(), Ordering::Relaxed);
+        self.tempo.pitch_bits.store(
+            pitch_semitones.clamp(-12.0, 12.0).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn set_skip_silence(&self, on: bool) {
+        self.tempo.skip_silence.store(on, Ordering::Relaxed);
     }
 
     /// Master volume 0–1, smoothed in the output callback.
@@ -393,6 +475,8 @@ struct Controller {
     next: Option<usize>,
     last_state: PlayState,
     wants_play: bool,
+    dsp: tonearm_dsp::DspControl,
+    published: Arc<Published>,
 }
 
 impl Controller {
@@ -445,6 +529,7 @@ impl Controller {
             key: item.key,
             generation,
             allow_crossfade: item.allow_crossfade,
+            gain: item.gain(),
         });
         self.next = Some(slot);
     }
@@ -468,6 +553,7 @@ impl Controller {
                     generation,
                     start_frame,
                     play,
+                    gain: item.gain(),
                 });
                 if let Some(old) = self.current {
                     let _ = self.workers[old].send(WorkerCmd::Idle);
@@ -540,8 +626,15 @@ impl Controller {
                 }
             }
             Ctl::Transitions(t) => {
+                self.published
+                    .smart
+                    .store(t.smart && t.crossfade, Ordering::Relaxed);
                 let ft = frame_transitions(&t, self.rate);
                 self.send(RenderCmd::Transitions(ft));
+            }
+            Ctl::Dsp(cfg, bypass) => {
+                self.dsp.set(&cfg, bypass);
+                self.render_thread.unpark();
             }
             Ctl::Shutdown => {
                 self.send(RenderCmd::Shutdown);
@@ -655,6 +748,7 @@ impl Controller {
             while let Ok(n) = self.notes.pop() {
                 self.on_note(n);
             }
+            self.dsp.flush();
         }
     }
 }

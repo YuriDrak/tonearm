@@ -110,6 +110,11 @@ impl Envelope {
         start.filter(|&s| s < self.frames)
     }
 
+    /// Whether the first audible window has been seen (lead may be 0).
+    pub fn lead_known(&self) -> bool {
+        self.lead.is_some()
+    }
+
     pub fn frames(&self) -> u64 {
         self.frames
     }

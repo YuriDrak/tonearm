@@ -156,6 +156,7 @@ fn crossfade_overlaps_with_the_configured_curves() {
         in_curve: Curve::Linear,
         out_curve: Curve::Linear,
         transport_fade_ms: 0,
+        smart: false,
     };
 
     let (e, rx, rec) = start(CaptureMode::Exact, RATE, tr);

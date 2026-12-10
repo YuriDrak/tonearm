@@ -413,6 +413,7 @@ impl Inner {
             locator: r.locator.clone(),
             extension: r.extension.clone(),
             allow_crossfade: true,
+            gain_mb: 0,
         }
     }
 

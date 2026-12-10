@@ -21,6 +21,8 @@ pub use engine::{Engine, EngineConfig, EngineError, Event, PlayItem, PlayState, 
 pub use render::EndReason;
 /// Re-exported so openers can implement `MediaSource` without a direct dependency.
 pub use symphonia;
+/// Re-exported so the app needs no direct dependency for profiles.
+pub use tonearm_dsp;
 
 /// The engine always renders interleaved stereo.
 pub const CHANNELS: usize = 2;

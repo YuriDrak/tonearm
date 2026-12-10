@@ -15,6 +15,7 @@ cpal-output = ["dep:cpal"]
 symphonia = { version = "0.6", features = ["all"] }
 rubato = "5"
 rtrb = "0.4"
+tonearm-dsp = { path = "../tonearm-dsp" }
 cpal = { version = "0.18", optional = true }
 thiserror = "2"
 tracing = "0.1"

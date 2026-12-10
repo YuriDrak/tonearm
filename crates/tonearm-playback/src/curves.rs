@@ -48,6 +48,9 @@ pub struct Transitions {
     pub in_curve: Curve,
     /// Short fade on pause, resume, seek and manual skip ("Fade in/out" settings).
     pub transport_fade_ms: u32,
+    /// Smart fades: crossfade at the analysed break points (quiet tail of the
+    /// outgoing track, first sound of the incoming one) instead of the file edges.
+    pub smart: bool,
 }
 
 impl Default for Transitions {
@@ -60,6 +63,7 @@ impl Default for Transitions {
             in_curve: Curve::Smooth,
             // Long enough to avoid clicks, short enough to feel instant.
             transport_fade_ms: 12,
+            smart: false,
         }
     }
 }

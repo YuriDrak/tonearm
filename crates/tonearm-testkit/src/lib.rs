@@ -62,7 +62,20 @@ impl Audio {
 }
 
 pub fn write_wav(path: &Path, a: &Audio) -> io::Result<()> {
-    let data: Vec<u8> = a.samples().iter().flat_map(|s| s.to_le_bytes()).collect();
+    write_wav_samples(path, a.sample_rate, a.channels, &a.samples())
+}
+
+/// 16-bit PCM WAV from interleaved samples (for hand-built test signals).
+pub fn write_wav_samples(path: &Path, rate: u32, channels: u16, samples: &[i16]) -> io::Result<()> {
+    struct Shape {
+        sample_rate: u32,
+        channels: u16,
+    }
+    let a = Shape {
+        sample_rate: rate,
+        channels,
+    };
+    let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     let block_align = a.channels * 2;
     let mut f = io::BufWriter::new(File::create(path)?);
     f.write_all(b"RIFF")?;

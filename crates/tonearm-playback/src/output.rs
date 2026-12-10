@@ -288,6 +288,7 @@ mod device {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
     use std::sync::mpsc;
+    use tonearm_dsp::output_format::{self, Dither, OutputFormat};
 
     /// The system's default output device (PipeWire/PulseAudio/ALSA on Linux,
     /// AAudio on Android).
@@ -299,6 +300,7 @@ mod device {
     pub struct CpalOutput {
         name: String,
         rate: u32,
+        format: OutputFormat,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
@@ -322,6 +324,29 @@ mod device {
         Ok((device, config))
     }
 
+    /// Rate for the output-format settings (A16.8) on `device`.
+    fn pick_rate(device: &cpal::Device, default: u32, f: &OutputFormat) -> u32 {
+        let ranges: Vec<(u32, u32)> = device
+            .supported_output_configs()
+            .map(|it| {
+                it.map(|c| (c.min_sample_rate(), c.max_sample_rate()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        output_format::choose_rate(f, default, &ranges)
+    }
+
+    fn pick_format(default: SampleFormat, f: &OutputFormat) -> SampleFormat {
+        match f.sample_format {
+            output_format::SampleFormat::Auto => default,
+            output_format::SampleFormat::F32 => SampleFormat::F32,
+            output_format::SampleFormat::I16 => SampleFormat::I16,
+            output_format::SampleFormat::I24 | output_format::SampleFormat::I32 => {
+                SampleFormat::I32
+            }
+        }
+    }
+
     type SharedRing = Arc<Mutex<Consumer<f32>>>;
 
     fn build<T>(
@@ -330,12 +355,15 @@ mod device {
         rate: u32,
         ring: SharedRing,
         shared: Arc<OutputShared>,
+        dither_bits: Option<u32>,
     ) -> Result<cpal::Stream, OutputError>
     where
         T: SizedSample + FromSample<f32>,
     {
         let err_shared = shared.clone();
         let mut st = FillState::new(rate);
+        // TPDF dither for 16-bit outputs; `None` passes samples unchanged.
+        let mut dither = dither_bits.map(Dither::new);
         let mut scratch = [0f32; 512 * CHANNELS];
         let config = cpal::StreamConfig {
             channels: channels as u16,
@@ -357,6 +385,11 @@ mod device {
                     while done < frames {
                         let n = (frames - done).min(512);
                         fill(&mut scratch[..n * CHANNELS], &mut ring, &shared, &mut st);
+                        if let Some(d) = &mut dither {
+                            for s in &mut scratch[..n * CHANNELS] {
+                                *s = d.apply(*s);
+                            }
+                        }
                         for f in 0..n {
                             let (l, r) = (scratch[f * 2], scratch[f * 2 + 1]);
                             let out = &mut data[(done + f) * channels..(done + f + 1) * channels];
@@ -386,17 +419,18 @@ mod device {
     /// Opens the current default device at `rate` and starts it.
     fn open_stream(
         rate: u32,
+        format: &OutputFormat,
         ring: &SharedRing,
         shared: &Arc<OutputShared>,
     ) -> Result<(cpal::Stream, String), OutputError> {
         let (device, config) = default_device()?;
         let channels = usize::from(config.channels()).max(1);
         let (r, s) = (ring.clone(), shared.clone());
-        let stream = match config.sample_format() {
-            SampleFormat::F32 => build::<f32>(&device, channels, rate, r, s)?,
-            SampleFormat::I16 => build::<i16>(&device, channels, rate, r, s)?,
-            SampleFormat::I32 => build::<i32>(&device, channels, rate, r, s)?,
-            SampleFormat::U16 => build::<u16>(&device, channels, rate, r, s)?,
+        let stream = match pick_format(config.sample_format(), format) {
+            SampleFormat::F32 => build::<f32>(&device, channels, rate, r, s, None)?,
+            SampleFormat::I16 => build::<i16>(&device, channels, rate, r, s, Some(16))?,
+            SampleFormat::I32 => build::<i32>(&device, channels, rate, r, s, None)?,
+            SampleFormat::U16 => build::<u16>(&device, channels, rate, r, s, Some(16))?,
             other => {
                 return Err(OutputError::Device(format!(
                     "unsupported sample format {other:?}"
@@ -415,13 +449,20 @@ mod device {
 
     impl CpalOutput {
         pub fn open_default() -> Result<Self, OutputError> {
+            Self::open_with(&OutputFormat::default())
+        }
+
+        /// The default device with output-format settings (A16.8): maximum or
+        /// fixed rate and sample format, applied when the device supports them.
+        pub fn open_with(format: &OutputFormat) -> Result<Self, OutputError> {
             let (device, config) = default_device()?;
             Ok(CpalOutput {
                 name: device
                     .description()
                     .map(|d| d.to_string())
                     .unwrap_or_else(|_| "unknown".into()),
-                rate: config.sample_rate(),
+                rate: pick_rate(&device, config.sample_rate(), format),
+                format: format.clone(),
                 stop: Arc::default(),
                 thread: None,
             })
@@ -444,13 +485,14 @@ mod device {
         ) -> Result<(), OutputError> {
             let ring: SharedRing = Arc::new(Mutex::new(ring));
             let rate = self.rate;
+            let format = self.format.clone();
             let stop = self.stop.clone();
             let (ready_tx, ready_rx) = mpsc::channel();
             let thread = std::thread::Builder::new()
                 .name("tonearm-output".into())
                 .spawn(move || {
                     // The stream lives on this thread (cpal streams are not Send everywhere).
-                    let mut stream = match open_stream(rate, &ring, &shared) {
+                    let mut stream = match open_stream(rate, &format, &ring, &shared) {
                         Ok((s, _)) => {
                             let _ = ready_tx.send(Ok(()));
                             Some(s)
@@ -469,7 +511,7 @@ mod device {
                         // Reconnect to whatever the default output is now.
                         drop(stream.take());
                         std::thread::sleep(retry);
-                        match open_stream(rate, &ring, &shared) {
+                        match open_stream(rate, &format, &ring, &shared) {
                             Ok((s, name)) => {
                                 tracing::info!(device = %name, "audio output reconnected");
                                 shared.failed.store(false, Ordering::Relaxed);
