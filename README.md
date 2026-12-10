@@ -77,6 +77,10 @@ PulseAudio and ALSA all work; playback does not need a daemon.
 Needs an Android SDK with NDK r30, `cargo-ndk`, the `aarch64-linux-android` and
 `x86_64-linux-android` Rust targets, and JDK 17+.
 
+The signed APK for the current version is attached to
+[Releases](https://github.com/YuriDrak/tonearm/releases) — Android 8.0 or newer, no Play
+Store, no Google services. To build it yourself:
+
 ```bash
 rustup target add aarch64-linux-android x86_64-linux-android
 cargo install cargo-ndk --locked
