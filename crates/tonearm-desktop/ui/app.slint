@@ -1,12 +1,13 @@
 // Desktop UI. All data comes from Rust (src/main.rs); this file only lays
 // out views and forwards user actions as callbacks.
 
-import { Button, LineEdit, ListView, Slider, Palette, ScrollView } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Slider, Palette, ScrollView, ComboBox } from "std-widgets.slint";
 
 export struct AlbumRow { id: int, title: string, artist: string, detail: string }
 export struct ArtistRow { id: int, name: string, detail: string }
 export struct TrackRow { title: string, artist: string, album: string, duration: string, number: string }
 export struct QueueRow { uid: string, title: string, artist: string, duration: string, current: bool, unavailable: bool }
+export struct SourceRow { id: int, name: string, detail: string }
 export struct PlaylistRow { id: int, name: string, detail: string }
 export struct DeviceRow { id: string, name: string, detail: string, online: bool, paired: bool, hub: bool, controllable: bool }
 
@@ -59,6 +60,9 @@ export component AppWindow inherits Window {
     in property <[QueueRow]> queue;
     in property <[string]> folders;
     in property <[PlaylistRow]> playlists;
+    in property <[SourceRow]> sources;
+    // Kinds offered by the add-source form, in order.
+    in property <[string]> source-kinds: ["Subsonic / Navidrome"];
     in property <string> status;
 
     in property <string> np-title;
@@ -106,6 +110,9 @@ export component AppWindow inherits Window {
     callback queue-clear();
     callback add-folder(string);
     callback rescan(bool);
+    callback add-source(int, string, string, string, string);
+    callback sync-source(int, bool);
+    callback remove-source(int);
     callback show-playlists();
     callback open-playlist(int);
     callback import-playlist(string);
@@ -141,7 +148,7 @@ export component AppWindow inherits Window {
                     NavItem { text: "Tracks"; selected: root.page == 2 && root.tracks-all; clicked => { root.show-all-tracks(); } }
                     NavItem { text: "Playlists"; selected: root.page == 6; clicked => { root.show-playlists(); } }
                     NavItem { text: "Queue (" + root.queue.length + ")"; selected: root.page == 3; clicked => { root.show-queue(); } }
-                    NavItem { text: "Music folders"; selected: root.page == 4; clicked => { root.show-folders(); } }
+                    NavItem { text: "Sources"; selected: root.page == 4; clicked => { root.show-folders(); } }
                     NavItem { text: "Devices"; selected: root.page == 5; clicked => { root.show-devices(); } }
                     Rectangle { vertical-stretch: 1; }
                     Text {
@@ -249,7 +256,8 @@ export component AppWindow inherits Window {
                 if root.page == 4: VerticalLayout {
                     padding: 16px;
                     spacing: 10px;
-                    Text { text: "Music folders"; font-size: 20px; font-weight: 700; }
+                    Text { text: "Sources"; font-size: 20px; font-weight: 700; }
+                    Text { text: "Folders on this device"; font-weight: 600; }
                     for f in root.folders: Text { text: f; }
                     HorizontalLayout {
                         spacing: 8px;
@@ -261,6 +269,39 @@ export component AppWindow inherits Window {
                         alignment: start;
                         Button { text: "Scan for changes"; clicked => { root.rescan(false); } }
                         Button { text: "Full rescan"; clicked => { root.rescan(true); } }
+                    }
+                    Rectangle { height: 8px; }
+                    Text { text: "Servers"; font-weight: 600; }
+                    for s in root.sources: HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: s.name; font-weight: 600; overflow: elide; }
+                            Text { text: s.detail; font-size: 11px; overflow: elide; color: Palette.foreground.transparentize(40%); }
+                        }
+                        Button { text: "Sync"; clicked => { root.sync-source(s.id, false); } }
+                        Button { text: "Full sync"; clicked => { root.sync-source(s.id, true); } }
+                        Button { text: "Remove"; clicked => { root.remove-source(s.id); } }
+                    }
+                    Text { text: "Add a server"; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        kind := ComboBox { model: root.source-kinds; current-index: 0; width: 220px; }
+                        sname := LineEdit { placeholder-text: "Name (e.g. Home server)"; horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        surl := LineEdit { placeholder-text: "Server URL (e.g. http://192.168.1.10:4533)"; horizontal-stretch: 2; }
+                        suser := LineEdit { placeholder-text: "Username"; horizontal-stretch: 1; }
+                        spass := LineEdit { placeholder-text: "Password"; input-type: password; horizontal-stretch: 1; }
+                        Button {
+                            text: "Add";
+                            clicked => {
+                                root.add-source(kind.current-index, sname.text, surl.text, suser.text, spass.text);
+                                spass.text = "";
+                            }
+                        }
                     }
                     Rectangle { vertical-stretch: 1; }
                 }

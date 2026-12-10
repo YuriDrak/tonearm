@@ -217,6 +217,50 @@ fn load_artists(st: &Arc<State>, ui: &Ui) {
     );
 }
 
+fn refresh_sources(st: &State, w: &AppWindow) {
+    use tonearm_core::model::ProviderKind;
+    let rows: Vec<SourceRow> = st
+        .core
+        .sources()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.kind != ProviderKind::Local)
+        .map(|p| {
+            let filter = LibraryFilter {
+                providers: vec![p.id],
+                ..Default::default()
+            };
+            let count = st.core.library().track_count(&filter).unwrap_or(0);
+            let state = st.core.library().sync_state(p.id).ok();
+            let last = state
+                .and_then(|s| s.last_result.map(|r| format!(" · last sync: {r}")))
+                .unwrap_or_else(|| " · not synced yet".into());
+            SourceRow {
+                id: p.id.0 as i32,
+                name: p.name.clone().into(),
+                detail: format!("{} · {count} tracks{last}", p.kind).into(),
+            }
+        })
+        .collect();
+    w.set_sources(model(rows));
+}
+
+/// Builds a provider config from the add-source form.
+fn source_config(
+    kind_index: i32,
+    url: &str,
+    user: &str,
+) -> Option<(tonearm_core::model::ProviderKind, serde_json::Value)> {
+    use tonearm_core::model::ProviderKind;
+    match kind_index {
+        0 => Some((
+            ProviderKind::Subsonic,
+            serde_json::json!({ "base_url": url, "username": user }),
+        )),
+        _ => None,
+    }
+}
+
 fn load_playlists(st: &State, w: &AppWindow) {
     let rows: Vec<PlaylistRow> = st
         .core
@@ -256,10 +300,10 @@ fn rescan(st: &Arc<State>, ui: &Ui, full: bool) {
         ui,
         move || {
             let mut last = std::time::Instant::now();
-            core.scan(full, &Default::default(), &mut |p| {
+            core.sync_all(full, &Default::default(), &mut |p| {
                 if !INLINE.load(Ordering::SeqCst) && last.elapsed() > Duration::from_millis(200) {
                     last = std::time::Instant::now();
-                    let text = format!("Scanning… {}/{} files", p.files_processed, p.files_found);
+                    let text = format!("Syncing… {}/{} items", p.files_processed, p.files_found);
                     let ui = progress_ui.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = ui.upgrade() {
@@ -269,26 +313,28 @@ fn rescan(st: &Arc<State>, ui: &Ui, full: bool) {
                 }
             })
         },
-        move |w, r| {
+        move |w, results| {
             st2.scanning.store(false, Ordering::SeqCst);
-            match r {
-                Ok(rep) => w.set_status(
-                    format!(
-                        "Scan done: {} files, {} added, {} updated, {} removed{}",
+            let mut parts = Vec::new();
+            for (p, r) in results {
+                parts.push(match r {
+                    Ok(rep) => format!(
+                        "{}: {} items, {} added, {} removed{}",
+                        p.name,
                         rep.files_found,
                         rep.added,
-                        rep.updated,
                         rep.removed,
                         if rep.failed > 0 {
                             format!(", {} failed", rep.failed)
                         } else {
                             String::new()
                         }
-                    )
-                    .into(),
-                ),
-                Err(e) => w.set_status(format!("Scan failed: {e}").into()),
+                    ),
+                    Err(e) => format!("{}: {e}", p.name),
+                });
             }
+            w.set_status(format!("Sync done. {}", parts.join("; ")).into());
+            refresh_sources(&st2, &w);
             load_albums(&st2, &ui2);
             load_artists(&st2, &ui2);
         },
@@ -564,6 +610,7 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
     });
     on!(st, ui, on_show_folders, |w| {
         refresh_folders(st, &w);
+        refresh_sources(st, &w);
         w.set_page(4);
     });
     on!(st, ui, on_open_album, |w, id| {
@@ -723,6 +770,67 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
             }
             Err(e) => w.set_status(e.to_string().into()),
         }
+    });
+    on!(st, ui, on_add_source, |w, kind, name, url, user, pass| {
+        let Some((kind, config)) = source_config(kind, url.trim(), user.trim()) else {
+            return;
+        };
+        let name = if name.trim().is_empty() {
+            url.trim().to_owned()
+        } else {
+            name.trim().to_owned()
+        };
+        let pass = pass.to_string();
+        let (core, st2, ui2) = (st.core.clone(), st.clone(), ui.clone());
+        w.set_status(format!("Connecting to {name}…").into());
+        background(
+            &ui,
+            move || {
+                core.add_source(
+                    kind,
+                    &name,
+                    config,
+                    Some(&pass).filter(|p| !p.is_empty()).map(String::as_str),
+                )
+            },
+            move |w, r| match r {
+                Ok((_, about)) => {
+                    w.set_status(format!("Added: {about}. Syncing…").into());
+                    refresh_sources(&st2, &w);
+                    rescan(&st2, &ui2, false);
+                }
+                Err(e) => w.set_status(format!("Cannot add the server: {e}").into()),
+            },
+        );
+    });
+    on!(st, ui, on_sync_source, |w, id, full| {
+        let (core, st2, ui2) = (st.core.clone(), st.clone(), ui.clone());
+        let id = tonearm_core::ProviderId(i64::from(id));
+        w.set_status("Syncing…".into());
+        background(
+            &ui,
+            move || core.sync_source(id, full, &Default::default(), &mut |_| {}),
+            move |w, r| {
+                match r {
+                    Ok(rep) => w.set_status(format!("Sync done: {}", rep.summary()).into()),
+                    Err(e) => w.set_status(format!("Sync failed: {e}").into()),
+                }
+                refresh_sources(&st2, &w);
+                load_albums(&st2, &ui2);
+                load_artists(&st2, &ui2);
+            },
+        );
+    });
+    on!(st, ui, on_remove_source, |w, id| {
+        if let Err(e) = st
+            .core
+            .remove_source(tonearm_core::ProviderId(i64::from(id)))
+        {
+            w.set_status(e.to_string().into());
+        }
+        refresh_sources(st, &w);
+        load_albums(st, &ui);
+        load_artists(st, &ui);
     });
     on!(st, ui, on_show_playlists, |w| {
         w.set_page(6);
@@ -1031,8 +1139,14 @@ pub fn build(
     if let Some(msg) = notice {
         w.set_status(msg.into());
     }
-    if core.music_folders().unwrap_or_default().is_empty() {
+    let has_servers = core
+        .sources()
+        .unwrap_or_default()
+        .iter()
+        .any(|p| p.kind != tonearm_core::model::ProviderKind::Local);
+    if core.music_folders().unwrap_or_default().is_empty() && !has_servers {
         refresh_folders(&st, &w);
+        refresh_sources(&st, &w);
         w.set_page(4);
     } else {
         load_albums(&st, &ui);

@@ -73,6 +73,58 @@ fn browse_play_and_queue() {
     assert_eq!(w.get_albums().row_count(), 2, "scan ran and albums loaded");
     assert_eq!(w.get_artists().row_count(), 2);
 
+    // A Subsonic server added from the Sources page is synced at once.
+    let srv_file = dir.path().join("srv.flac");
+    tonearm_testkit::write_audio(&srv_file, &tonearm_testkit::Audio::secs(1.0)).unwrap();
+    let fake = tonearm_testkit::servers::subsonic(
+        vec![tonearm_testkit::servers::FakeSong {
+            id: "r1".into(),
+            title: "Remote song".into(),
+            artist: "Ar3".into(),
+            album: "Remote album".into(),
+            album_id: "ra".into(),
+            track: 1,
+            duration_s: 1,
+            folder: "1".into(),
+            file: srv_file,
+        }],
+        "ann",
+        "pw",
+        Default::default(),
+    );
+    w.invoke_add_source(
+        0,
+        "".into(),
+        fake.base_url.as_str().into(),
+        "ann".into(),
+        "bad".into(),
+    );
+    assert!(
+        w.get_status().contains("wrong username or password"),
+        "{}",
+        w.get_status()
+    );
+    w.invoke_add_source(
+        0,
+        "Home server".into(),
+        fake.base_url.as_str().into(),
+        "ann".into(),
+        "pw".into(),
+    );
+    w.invoke_show_folders();
+    assert_eq!(w.get_sources().row_count(), 1);
+    let src = w.get_sources().row_data(0).unwrap();
+    assert!(src.detail.contains("1 tracks"), "{}", src.detail);
+    assert_eq!(
+        w.get_albums().row_count(),
+        3,
+        "the server's album joins the library"
+    );
+    w.invoke_remove_source(src.id);
+    assert_eq!(w.get_sources().row_count(), 0);
+    w.invoke_show_albums();
+    assert_eq!(w.get_albums().row_count(), 2);
+
     w.invoke_show_all_tracks();
     assert_eq!(w.get_page(), 2);
     assert!(w.get_tracks_all());
