@@ -43,3 +43,8 @@ unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+
+[dev-dependencies]
+tonearm-testkit = { path = "../tonearm-testkit" }
+tempfile = "3"
+tokio = { version = "1.54", features = ["rt-multi-thread"] }

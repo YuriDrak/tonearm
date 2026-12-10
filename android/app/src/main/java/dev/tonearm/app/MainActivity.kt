@@ -61,6 +61,7 @@ import kotlinx.coroutines.withContext
 import uniffi.tonearm_ffi.AlbumItem
 import uniffi.tonearm_ffi.Command
 import uniffi.tonearm_ffi.Core
+import uniffi.tonearm_ffi.DeviceItem
 import uniffi.tonearm_ffi.NowPlaying
 import uniffi.tonearm_ffi.QueueEntry
 import uniffi.tonearm_ffi.RepeatMode
@@ -109,7 +110,7 @@ private fun fmt(ms: ULong): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
-private enum class Tab(val label: String) { Library("Library"), Queue("Queue"), Servers("Servers") }
+private enum class Tab(val label: String) { Library("Library"), Queue("Queue"), Devices("Devices"), Servers("Servers") }
 
 @Composable
 private fun App(core: Core) {
@@ -117,12 +118,15 @@ private fun App(core: Core) {
     var np by remember { mutableStateOf<NowPlaying?>(null) }
     var queue by remember { mutableStateOf<List<QueueEntry>>(emptyList()) }
     var status by remember { mutableStateOf("") }
+    var controlling by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     // Poll the player twice a second (also moves the position).
     LaunchedEffect(Unit) {
         while (true) {
             val (n, q) = withContext(Dispatchers.Default) { core.nowPlaying() to core.queue() }
             np = n
             queue = q
+            controlling = withContext(Dispatchers.Default) { core.controlling() }
             delay(500)
         }
     }
@@ -131,11 +135,26 @@ private fun App(core: Core) {
             when (tab) {
                 Tab.Library -> LibraryScreen(core) { status = it }
                 Tab.Queue -> QueueScreen(core, queue)
+                Tab.Devices -> DevicesScreen(core) { status = it }
                 Tab.Servers -> ServersScreen(core) { status = it }
             }
         }
         if (status.isNotEmpty()) {
             Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp))
+        }
+        controlling?.let { name ->
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Controlling $name", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1)
+                TextButton(onClick = {
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { core.playHere() }.onFailure { status = "Cannot move playback: ${it.message}" }
+                    }
+                }) { Text("Play here") }
+                TextButton(onClick = { scope.launch(Dispatchers.Default) { core.controlLocal() } }) { Text("Back") }
+            }
         }
         np?.let { NowPlayingBar(core, it) }
         NavigationBar {
@@ -378,6 +397,96 @@ private fun ServersScreen(core: Core, setStatus: (String) -> Unit) {
                     }
                 }
             }) { Text("Add and sync") }
+        }
+    }
+}
+
+@Composable
+private fun DevicesScreen(core: Core, setStatus: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var devices by remember { mutableStateOf<List<DeviceItem>>(emptyList()) }
+    var me by remember { mutableStateOf("") }
+    var hub by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var pairCode by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            withContext(Dispatchers.IO) {
+                devices = core.devices()
+                hub = core.hubStatus()
+                me = core.remoteInfo()?.let { "${it.name}  (${it.id})" } ?: "remote control is starting…"
+            }
+            delay(2000)
+        }
+    }
+    fun io(label: String, block: () -> String) = scope.launch {
+        busy = true
+        setStatus("$label…")
+        val r = withContext(Dispatchers.IO) { runCatching(block) }
+        setStatus(r.getOrElse { "$label failed: ${it.message}" })
+        busy = false
+    }
+
+    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { Text("Devices", style = MaterialTheme.typography.titleLarge) }
+        item { Text("This phone: $me", style = MaterialTheme.typography.bodySmall) }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = {
+                    scope.launch { code = withContext(Dispatchers.IO) { runCatching { core.allowPairing() }.getOrDefault("") } }
+                }) { Text("Allow pairing") }
+                Spacer(Modifier.width(12.dp))
+                if (code.isNotEmpty()) Text("Code: ${code.take(3)} ${code.drop(3)}", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        item { Text("Hub: $hub", style = MaterialTheme.typography.bodyMedium) }
+        items(devices, key = { it.id + it.name }) { d ->
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Text(
+                    (if (d.online) "● " else "○ ") + d.name + (if (d.isHub) "  (hub)" else "") + (if (!d.paired) "  · not paired" else ""),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val sub = listOf(d.kind, d.detail.ifEmpty { d.address }).filter { it.isNotEmpty() }.joinToString(" · ")
+                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall)
+                Row {
+                    val controllable = d.paired && !d.isHub && d.id.isNotEmpty()
+                    if (controllable) {
+                        TextButton(enabled = !busy, onClick = { io("Connecting") { "Controlling " + core.controlDevice(d.id) } }) { Text("Control") }
+                        TextButton(enabled = !busy, onClick = { io("Moving playback") { "Playing on " + core.playThere(d.id) } }) { Text("Play there") }
+                    }
+                    if (d.paired && d.id.isNotEmpty()) {
+                        TextButton(enabled = !busy, onClick = { scope.launch(Dispatchers.IO) { core.forgetDevice(d.id) } }) { Text("Forget") }
+                    } else if (!d.paired && d.address.isNotEmpty()) {
+                        TextButton(onClick = { address = d.address }) { Text("Pair…") }
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+        item { Text("Pair with a hub or device", style = MaterialTheme.typography.titleMedium) }
+        item {
+            OutlinedTextField(
+                address, { address = it }, label = { Text("Address (e.g. 192.168.178.155:47130)") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            OutlinedTextField(
+                pairCode, { pairCode = it }, label = { Text("Code shown on the other device") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item {
+            Button(enabled = !busy && address.isNotBlank() && pairCode.isNotBlank(), onClick = {
+                val (a, c) = address.trim() to pairCode.trim()
+                pairCode = ""
+                io("Pairing") {
+                    val d = core.pairDevice(a, c)
+                    "Paired with ${d.name}" + if (d.isHub) " (hub)" else ""
+                }
+            }) { Text("Pair") }
         }
     }
 }

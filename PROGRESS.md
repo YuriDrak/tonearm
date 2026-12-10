@@ -47,7 +47,7 @@ Owner's choice: Kotlin + Jetpack Compose UI, Media3 playback service, UniFFI bin
 | P2.1 | `tonearm-ffi`: library, playback, queue, sources (Navidrome/Jellyfin) and change callbacks over UniFFI; JNI hook giving cpal the app context (AAudio) | done (builds for arm64-v8a and x86_64) |
 | P2.2 | Gradle project `android/`: Compose UI (library, album, search, queue, servers, now-playing bar) | first version; installed on the owner's phone (Android 16, arm64): starts, loads the core, opens AAudio, registers the media session |
 | P2.3 | Media3 `MediaSessionService` with `CorePlayer` (SimpleBasePlayer facade): notification, lock screen, Bluetooth/headset controls | first version |
-| P2.4 | Remote control (pair with the hub and other devices) on Android | not started |
+| P2.4 | Remote control (pair with the hub and other devices) on Android | first version: bindings (start, pair, devices, hub status, control, play here/there) with a host test (hub + phone core + desk core); Devices tab and controlling banner; multicast lock for mDNS. On the owner's phone: endpoint listening on 47130 and reachable from the desktop and the Pi. Pairing across the owner's two subnets goes through the hub |
 | P2.5 | Local music on the phone (MediaStore / SAF) | not started |
 | P2.6 | Artwork, settings, audio focus policy, Android Auto (phase 3) | not started |
 

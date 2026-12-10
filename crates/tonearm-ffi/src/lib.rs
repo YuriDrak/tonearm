@@ -6,8 +6,10 @@
 //! [`CoreListener`], from a background thread.
 
 use std::sync::{Arc, Mutex};
+use tonearm_app::remote::{RemoteConfig, RemoteControl, RemoteService};
 use tonearm_app::sources::SourceErrorKind;
 use tonearm_app::{AppConfig, AppCore, Playback, PlayerCommand, PlayerOptions, Repeat};
+use tonearm_app::{InsertAt, NamedPosition, PlayerState};
 use tonearm_core::model::{
     AlbumSort, LibraryFilter, Page, ProviderKind, SortOrder, Track, TrackSort,
 };
@@ -139,6 +141,33 @@ pub trait CoreListener: Send + Sync {
 pub struct Core {
     app: Arc<AppCore>,
     listener: Mutex<Option<std::thread::JoinHandle<()>>>,
+    callback: Mutex<Option<Arc<dyn CoreListener>>>,
+    remote: Mutex<Option<Arc<RemoteService>>>,
+    /// The other device being controlled; `None` = this device.
+    target: Mutex<Option<Arc<RemoteControl>>>,
+}
+
+/// This device as seen by others.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RemoteInfo {
+    pub id: String,
+    pub name: String,
+    pub port: u16,
+}
+
+/// A device in the device list.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceItem {
+    /// Empty for devices seen on the LAN that did not announce an id.
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub online: bool,
+    pub paired: bool,
+    pub is_hub: bool,
+    pub address: String,
+    /// "Playing: …" / "Paused: …" when the hub shares its state.
+    pub detail: String,
 }
 
 impl std::fmt::Debug for Core {
@@ -192,6 +221,24 @@ impl Core {
     pub fn new(data_dir: String) -> Result<Arc<Self>, CoreError> {
         #[cfg(target_os = "android")]
         android::init_logging();
+        Self::open_with(data_dir, open_output())
+    }
+
+    /// Saves the queue position and stops playback and remote control.
+    pub fn shutdown(&self) {
+        self.set_target(None);
+        if let Some(r) = self.remote.lock().unwrap().take()
+            && let Ok(r) = Arc::try_unwrap(r)
+        {
+            r.shutdown();
+        }
+        self.app.shutdown();
+    }
+}
+
+impl Core {
+    /// A core on a given output (tests use a silent one).
+    pub fn open_with(data_dir: String, output: Box<dyn Output>) -> Result<Arc<Self>, CoreError> {
         let app = AppCore::open(
             AppConfig {
                 data_dir: data_dir.into(),
@@ -200,17 +247,41 @@ impl Core {
                     ..Default::default()
                 },
             },
-            open_output(),
+            output,
         )
         .map_err(failed)?;
         Ok(Arc::new(Core {
             app: Arc::new(app),
             listener: Mutex::new(None),
+            callback: Mutex::new(None),
+            remote: Mutex::new(None),
+            target: Mutex::new(None),
         }))
     }
 
+    /// The app core (tests and Rust callers).
+    pub fn app(&self) -> &Arc<AppCore> {
+        &self.app
+    }
+
+    /// Starts remote control with explicit settings (tests disable LAN discovery).
+    pub fn start_remote_with(&self, cfg: RemoteConfig) -> Result<RemoteInfo, CoreError> {
+        if let Some(info) = self.remote_info() {
+            return Ok(info);
+        }
+        let r = RemoteService::start(self.app.player().clone(), self.app.data_dir(), Some(cfg))
+            .map_err(failed)?;
+        *self.remote.lock().unwrap() = Some(Arc::new(r));
+        self.remote_info()
+            .ok_or_else(|| failed("remote control did not start"))
+    }
+}
+
+#[uniffi::export]
+impl Core {
     /// Calls `listener` after every player state or queue change.
     pub fn set_listener(&self, listener: Arc<dyn CoreListener>) {
+        *self.callback.lock().unwrap() = Some(listener.clone());
         let mut rx = tonearm_remote_subscribe(&self.app);
         let handle = std::thread::Builder::new()
             .name("tonearm-ffi-events".into())
@@ -311,15 +382,46 @@ impl Core {
     /// Replaces the queue with `track_ids` and plays from `start`.
     pub fn play_tracks(&self, track_ids: Vec<i64>, start: u32) -> Result<(), CoreError> {
         let tracks = self.tracks(&track_ids)?;
-        self.app
-            .play_tracks(&tracks, start as usize)
-            .map_err(failed)
+        match self.target() {
+            None => self
+                .app
+                .play_tracks(&tracks, start as usize)
+                .map_err(failed),
+            Some(t) => {
+                let items = self.app.items_for(&tracks).map_err(failed)?;
+                t.command(PlayerCommand::QueueReplace {
+                    items,
+                    start_index: start as usize,
+                    position_ms: 0,
+                    play: true,
+                })
+                .map(|_| ())
+                .map_err(failed)
+            }
+        }
     }
 
     /// Adds tracks after the current one (`next`) or at the end.
     pub fn enqueue(&self, track_ids: Vec<i64>, next: bool) -> Result<(), CoreError> {
         let tracks = self.tracks(&track_ids)?;
-        self.app.enqueue(&tracks, next).map_err(failed)
+        match self.target() {
+            None => self.app.enqueue(&tracks, next).map_err(failed),
+            Some(t) => {
+                let items = self.app.items_for(&tracks).map_err(failed)?;
+                let at = InsertAt::Named(if next {
+                    NamedPosition::Next
+                } else {
+                    NamedPosition::End
+                });
+                t.command(PlayerCommand::QueueInsert {
+                    at,
+                    items,
+                    if_version: None,
+                })
+                .map(|_| ())
+                .map_err(failed)
+            }
+        }
     }
 
     pub fn command(&self, command: Command) -> Result<(), CoreError> {
@@ -355,42 +457,48 @@ impl Core {
                 position_ms,
             },
         };
-        self.app
-            .player()
-            .command(c)
-            .map(|_| ())
-            .map_err(|e| failed(e.message))
+        match self.target() {
+            None => self
+                .app
+                .player()
+                .command(c)
+                .map(|_| ())
+                .map_err(|e| failed(e.message)),
+            // Remote commands go over the network: never block the caller (the
+            // media session calls this on the main thread).
+            Some(t) => {
+                std::thread::spawn(move || {
+                    if let Err(e) = t.command(c) {
+                        tracing::warn!(error = %e, "remote command failed");
+                    }
+                });
+                Ok(())
+            }
+        }
     }
 
     pub fn now_playing(&self) -> NowPlaying {
-        let s = self.app.player().snapshot();
-        let item = s.current.as_ref().map(|c| &c.item);
-        NowPlaying {
-            has_item: item.is_some(),
-            title: item.map(|i| i.meta.title.clone()).unwrap_or_default(),
-            artist: item.and_then(|i| i.meta.artist.clone()).unwrap_or_default(),
-            album: item.and_then(|i| i.meta.album.clone()).unwrap_or_default(),
-            playing: matches!(s.playback, Playback::Playing | Playback::Buffering),
-            buffering: s.playback == Playback::Buffering,
-            position_ms: self.app.player().position_ms(),
-            duration_ms: item.and_then(|i| i.meta.duration_ms).unwrap_or(0),
-            volume: s.volume,
-            shuffle: s.shuffle,
-            repeat: match s.repeat {
-                Repeat::Off => RepeatMode::Off,
-                Repeat::All => RepeatMode::All,
-                Repeat::One => RepeatMode::One,
-            },
-            index: s.current.as_ref().map(|c| c.index as u32),
-            queue_length: s.queue.length as u32,
+        match self.target() {
+            Some(t) => now_playing_of(&t.state().unwrap_or_default(), t.position_ms()),
+            None => now_playing_of(
+                &self.app.player().snapshot(),
+                self.app.player().position_ms(),
+            ),
         }
     }
 
     pub fn queue(&self) -> Vec<QueueEntry> {
-        let cur = self.app.player().snapshot().current.map(|c| c.index);
-        self.app
-            .player()
-            .queue_items()
+        let (cur, items) = match self.target() {
+            Some(t) => (
+                t.state().and_then(|s| s.current.map(|c| c.index)),
+                t.queue(),
+            ),
+            None => (
+                self.app.player().snapshot().current.map(|c| c.index),
+                self.app.player().queue_items(),
+            ),
+        };
+        items
             .into_iter()
             .enumerate()
             .map(|(i, q)| QueueEntry {
@@ -401,6 +509,113 @@ impl Core {
                 current: Some(i) == cur,
             })
             .collect()
+    }
+
+    // ---- remote control -------------------------------------------------------
+
+    /// Starts serving this device to others (and the hub uplink if paired with
+    /// one). `device_name` is what other devices show. Idempotent.
+    pub fn start_remote(&self, device_name: String) -> Result<RemoteInfo, CoreError> {
+        let mut cfg: RemoteConfig = std::fs::read(self.app.data_dir().join("remote.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        cfg.name = device_name;
+        cfg.kind = tonearm_remote::model::DeviceKind::Phone;
+        self.start_remote_with(cfg)
+    }
+
+    pub fn remote_info(&self) -> Option<RemoteInfo> {
+        self.remote().map(|r| RemoteInfo {
+            id: r.device_id().to_string(),
+            name: r.name(),
+            port: r.port(),
+        })
+    }
+
+    /// Lets another device pair with this one for two minutes; returns the code.
+    pub fn allow_pairing(&self) -> Result<String, CoreError> {
+        Ok(self.remote_or_err()?.open_pairing())
+    }
+
+    /// Pairs with the hub or device at `address` (`host:port`) using its code.
+    pub fn pair_device(&self, address: String, code: String) -> Result<DeviceItem, CoreError> {
+        let d = self
+            .remote_or_err()?
+            .pair(address.trim(), code.trim())
+            .map_err(failed)?;
+        Ok(device_item(d))
+    }
+
+    pub fn devices(&self) -> Vec<DeviceItem> {
+        self.remote()
+            .map(|r| r.devices().into_iter().map(device_item).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn hub_status(&self) -> String {
+        let Some(r) = self.remote() else {
+            return "remote control is off".into();
+        };
+        match (r.config().hub, r.hub_status()) {
+            (None, _) => "not paired with a hub".into(),
+            (Some(a), Some(tonearm_remote::hub::UplinkStatus::Online)) => format!("online ({a})"),
+            (Some(a), Some(tonearm_remote::hub::UplinkStatus::Offline(e))) => {
+                format!("offline ({a}): {e}")
+            }
+            (Some(a), _) => format!("connecting to {a}…"),
+        }
+    }
+
+    pub fn forget_device(&self, id: String) {
+        if let (Some(r), Some(id)) = (self.remote(), tonearm_remote::DeviceId::parse(&id)) {
+            if self.target().is_some_and(|t| t.device_id() == id) {
+                self.control_local();
+            }
+            r.forget(&id);
+        }
+    }
+
+    /// Controls another paired device; returns its name. Playback calls
+    /// (`now_playing`, `queue`, `command`, `play_tracks`…) then act on it.
+    pub fn control_device(&self, id: String) -> Result<String, CoreError> {
+        let id = tonearm_remote::DeviceId::parse(&id).ok_or_else(|| failed("invalid device id"))?;
+        let t = self.remote_or_err()?.control(&id).map_err(failed)?;
+        let name = t.name();
+        self.set_target(Some(t));
+        Ok(name)
+    }
+
+    /// Back to controlling this device.
+    pub fn control_local(&self) {
+        self.set_target(None);
+    }
+
+    /// Name of the controlled device, if it is not this one.
+    pub fn controlling(&self) -> Option<String> {
+        self.target().map(|t| t.name())
+    }
+
+    /// Moves the controlled device's playback to this device.
+    pub fn play_here(&self) -> Result<(), CoreError> {
+        let t = self
+            .target()
+            .ok_or_else(|| failed("not controlling another device"))?;
+        self.remote_or_err()?.play_here(&t).map_err(failed)?;
+        self.control_local();
+        Ok(())
+    }
+
+    /// Moves this device's playback to device `id` and starts controlling it.
+    pub fn play_there(&self, id: String) -> Result<String, CoreError> {
+        let parsed =
+            tonearm_remote::DeviceId::parse(&id).ok_or_else(|| failed("invalid device id"))?;
+        let r = self.remote_or_err()?;
+        let t = r.control(&parsed).map_err(failed)?;
+        r.play_there(&t).map_err(failed)?;
+        let name = t.name();
+        self.set_target(Some(t));
+        Ok(name)
     }
 
     // ---- sources ------------------------------------------------------------
@@ -484,18 +699,95 @@ impl Core {
             })
             .collect()
     }
-
-    /// Saves the queue position and stops playback threads.
-    pub fn shutdown(&self) {
-        self.app.shutdown();
-    }
 }
 
 impl Core {
+    fn remote(&self) -> Option<Arc<RemoteService>> {
+        self.remote.lock().unwrap().clone()
+    }
+
+    fn remote_or_err(&self) -> Result<Arc<RemoteService>, CoreError> {
+        self.remote()
+            .ok_or_else(|| failed("remote control is not started"))
+    }
+
+    fn target(&self) -> Option<Arc<RemoteControl>> {
+        self.target.lock().unwrap().clone().filter(|t| t.is_alive())
+    }
+
+    /// Switches the controlled device and forwards its changes to the listener.
+    fn set_target(&self, t: Option<Arc<RemoteControl>>) {
+        *self.target.lock().unwrap() = t.clone();
+        let cb = self.callback.lock().unwrap().clone();
+        if let Some(cb) = &cb {
+            cb.on_player_changed();
+        }
+        let (Some(t), Some(cb)) = (t, cb) else { return };
+        let mut rx = t.subscribe();
+        std::thread::spawn(move || {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                let closed = matches!(rx.blocking_recv(), Err(RecvError::Closed));
+                cb.on_player_changed();
+                if closed || !t.is_alive() {
+                    return;
+                }
+            }
+        });
+    }
+
     fn tracks(&self, ids: &[i64]) -> Result<Vec<Track>, CoreError> {
         ids.iter()
             .map(|id| self.app.library().get_track(TrackId(*id)).map_err(failed))
             .collect()
+    }
+}
+
+fn now_playing_of(s: &PlayerState, position_ms: u64) -> NowPlaying {
+    let item = s.current.as_ref().map(|c| &c.item);
+    NowPlaying {
+        has_item: item.is_some(),
+        title: item.map(|i| i.meta.title.clone()).unwrap_or_default(),
+        artist: item.and_then(|i| i.meta.artist.clone()).unwrap_or_default(),
+        album: item.and_then(|i| i.meta.album.clone()).unwrap_or_default(),
+        playing: matches!(s.playback, Playback::Playing | Playback::Buffering),
+        buffering: s.playback == Playback::Buffering,
+        position_ms,
+        duration_ms: item.and_then(|i| i.meta.duration_ms).unwrap_or(0),
+        volume: s.volume,
+        shuffle: s.shuffle,
+        repeat: match s.repeat {
+            Repeat::Off => RepeatMode::Off,
+            Repeat::All => RepeatMode::All,
+            Repeat::One => RepeatMode::One,
+        },
+        index: s.current.as_ref().map(|c| c.index as u32),
+        queue_length: s.queue.length as u32,
+    }
+}
+
+fn device_item(d: tonearm_app::remote::RemoteDevice) -> DeviceItem {
+    let detail = match d.state.as_ref().and_then(|s| {
+        s.current
+            .as_ref()
+            .map(|c| (s.playback, c.item.meta.title.clone()))
+    }) {
+        Some((Playback::Playing, t)) => format!("Playing: {t}"),
+        Some((_, t)) => format!("Paused: {t}"),
+        None => String::new(),
+    };
+    DeviceItem {
+        id: d.id.map(|i| i.to_string()).unwrap_or_default(),
+        name: d.name,
+        kind: serde_json::to_value(d.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default(),
+        online: d.online,
+        paired: d.paired,
+        is_hub: d.is_hub,
+        address: d.addr.unwrap_or_default(),
+        detail,
     }
 }
 
