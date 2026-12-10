@@ -21,6 +21,8 @@ uniffi::setup_scaffolding!();
 #[cfg(target_os = "android")]
 mod android;
 
+pub mod dsp;
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
     #[error("{reason}")]
@@ -201,8 +203,9 @@ fn track_item(t: &Track) -> TrackItem {
     }
 }
 
-fn open_output() -> Box<dyn Output> {
-    match tonearm_playback::output::CpalOutput::open_default() {
+fn open_output(data_dir: &str) -> Box<dyn Output> {
+    let format = tonearm_app::stored_output_format(std::path::Path::new(data_dir));
+    match tonearm_playback::output::CpalOutput::open_with(&format) {
         Ok(o) => {
             tracing::info!(device = %o.device_name(), "audio output");
             Box::new(o)
@@ -221,7 +224,8 @@ impl Core {
     pub fn new(data_dir: String) -> Result<Arc<Self>, CoreError> {
         #[cfg(target_os = "android")]
         android::init_logging();
-        Self::open_with(data_dir, open_output())
+        let output = open_output(&data_dir);
+        Self::open_with(data_dir, output)
     }
 
     /// Saves the queue position and stops playback and remote control.
