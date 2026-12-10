@@ -4,7 +4,8 @@
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tonearm_core::TrackId;
-use tonearm_core::model::{Provider, ProviderKind, Track};
+use tonearm_core::dsp::replaygain::GainTags;
+use tonearm_core::model::{MediaKind, Provider, ProviderKind, Track};
 use tonearm_library::Database;
 use tonearm_remote::model::{ItemMeta, MediaHint, MediaRef, NewItem, Origin, SourceRef};
 
@@ -55,11 +56,27 @@ pub fn new_item(p: &Provider, t: &Track) -> NewItem {
 }
 
 /// Something the engine can open, plus the library track when known (for history).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Resolved {
     pub locator: String,
     pub extension: Option<String>,
     pub track: Option<TrackId>,
+    /// ReplayGain tags of the library track (none for files outside the library).
+    pub gain: GainTags,
+    /// The track belongs to an audiobook library (skip silence "audiobooks only").
+    pub audiobook: bool,
+}
+
+fn gain_tags(t: &Track) -> GainTags {
+    let rg = &t.replay_gain;
+    GainTags {
+        track_gain_db: rg.track_gain_db.map(|v| v as f32),
+        track_peak: rg.track_peak.map(|v| v as f32),
+        album_gain_db: rg.album_gain_db.map(|v| v as f32),
+        album_peak: rg.album_peak.map(|v| v as f32),
+        r128_track: None,
+        r128_album: None,
+    }
 }
 
 /// Turns media references into playable locators.
@@ -100,6 +117,7 @@ fn file(path: &str, track: Option<TrackId>) -> Option<Resolved> {
             .and_then(|e| e.to_str())
             .map(str::to_lowercase),
         track,
+        ..Resolved::default()
     })
 }
 
@@ -112,9 +130,20 @@ impl Resolver for LibraryResolver {
                 let Ok(Some(t)) = self.db.find_track(p.id, &media.id) else {
                     continue;
                 };
+                let audiobook = t.library_id.is_some_and(|lib| {
+                    self.db.libraries(p.id).is_ok_and(|ls| {
+                        ls.iter()
+                            .any(|l| l.id == lib && l.media_kind == MediaKind::Audiobook)
+                    })
+                });
+                let extra = |r: Resolved| Resolved {
+                    gain: gain_tags(&t),
+                    audiobook,
+                    ..r
+                };
                 if p.kind == ProviderKind::Local {
                     if let Some(r) = t.path.as_deref().and_then(|path| file(path, Some(t.id))) {
-                        return Some(r);
+                        return Some(extra(r));
                     }
                     continue;
                 }
@@ -124,11 +153,12 @@ impl Resolver for LibraryResolver {
                     .zip(p.secret_ref.as_deref())
                     .and_then(|(s, key)| s.get(key));
                 if let Some(locator) = crate::sources::stream_locator(p, secret.as_deref(), &t) {
-                    return Some(Resolved {
+                    return Some(extra(Resolved {
                         locator,
                         extension: t.format.container.clone(),
                         track: Some(t.id),
-                    });
+                        ..Resolved::default()
+                    }));
                 }
             }
         }

@@ -12,6 +12,8 @@ pub mod text;
 
 pub use error::CoreError;
 pub use ids::*;
+/// Processing profiles and their ranges (spec A16), shared by every frontend.
+pub use tonearm_dsp as dsp;
 
 /// Milliseconds since the Unix epoch (UTC). All persisted timestamps use this unit.
 pub type TimestampMs = i64;

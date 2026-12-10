@@ -8,6 +8,7 @@
 //!   (`PlayerCommand`, `PlayerState`), so local and remote control share one API.
 
 pub mod art;
+pub mod dsp;
 pub mod history;
 pub mod m3u;
 pub mod player;
@@ -69,6 +70,14 @@ impl AppConfig {
     }
 }
 
+/// The stored output format (A16.8), for frontends that open the device
+/// before the core: rate cap, fixed rate, sample format.
+pub fn stored_output_format(data_dir: &Path) -> tonearm_core::dsp::output_format::OutputFormat {
+    Database::open(data_dir.join("library.db"))
+        .and_then(|db| db.setting(&settings::OUTPUT_FORMAT))
+        .unwrap_or_default()
+}
+
 /// See crate docs.
 #[derive(Debug)]
 pub struct AppCore {
@@ -98,6 +107,20 @@ impl AppCore {
             skip_s: db.setting(&settings::SKIP_THRESHOLD_S)?,
         };
         cfg.player.queues_retained = db.setting(&settings::QUEUES_RETAINED)?;
+        // Processing, speed/pitch, transitions and skip silence as stored (A16).
+        let (profile, bypass) = dsp::startup_dsp(&db)?;
+        cfg.player.engine.dsp = profile;
+        cfg.player.engine.dsp_bypass = bypass;
+        cfg.player.engine.speed = db.setting(&settings::PLAYBACK_SPEED)?;
+        cfg.player.engine.pitch = db.setting(&settings::PLAYBACK_PITCH)?;
+        cfg.player.engine.resampler = db.setting(&settings::OUTPUT_FORMAT)?.resampler;
+        let stored = db.setting(&settings::PLAYBACK_TRANSITIONS)?;
+        if stored != settings::TransitionSettings::default() {
+            cfg.player.engine.transitions = dsp::transitions(&stored);
+        }
+        let skip = db.setting(&settings::DSP_SKIP_SILENCE)?;
+        cfg.player.skip_silence = skip;
+        cfg.player.engine.skip_silence = skip == settings::SkipSilence::On;
         std::fs::create_dir_all(&cfg.data_dir)?;
         let secrets = Arc::new(sources::SecretStore::open(
             cfg.data_dir.join("secrets.json"),

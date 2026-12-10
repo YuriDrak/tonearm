@@ -13,6 +13,7 @@
 
 mod browse;
 mod db;
+mod dsp;
 mod error;
 pub mod migrate;
 mod playlists;
@@ -27,6 +28,7 @@ mod user;
 
 pub use browse::{AlbumArtInfo, AlbumDetail};
 pub use db::Database;
+pub use dsp::{DspProfile, OutputDsp};
 pub use error::{LibraryError, Result};
 pub use playlists::{EntryInput, Playlist, PlaylistEntry};
 pub use queue::{QueueSummary, StoredQueue};

@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use tokio::sync::broadcast;
 use tonearm_core::TrackId;
+use tonearm_core::dsp::DspConfig;
+use tonearm_core::dsp::config::ReplayGainConfig;
+use tonearm_core::dsp::replaygain::{self, PlayContext};
+use tonearm_core::settings::SkipSilence;
 use tonearm_library::Database;
 use tonearm_playback::output::Output;
 use tonearm_playback::{
@@ -51,6 +55,7 @@ pub struct PlayerOptions {
     pub queues_retained: u32,
     /// Seed for shuffle (tests); `None` uses entropy.
     pub shuffle_seed: Option<u64>,
+    pub skip_silence: SkipSilence,
 }
 
 impl Default for PlayerOptions {
@@ -61,6 +66,7 @@ impl Default for PlayerOptions {
             thresholds: Thresholds::default(),
             max_consecutive_errors: 5,
             queues_retained: tonearm_core::settings::QUEUES_RETAINED.default_value(),
+            skip_silence: SkipSilence::Off,
             shuffle_seed: None,
         }
     }
@@ -93,6 +99,9 @@ struct Inner {
     resume_ms: u64,
     stored_id: Option<i64>,
     errors_in_row: u32,
+    /// ReplayGain settings of the active output profile (A16.2).
+    rg: ReplayGainConfig,
+    skip_silence: SkipSilence,
 }
 
 /// See module docs.
@@ -121,6 +130,8 @@ impl Player {
         opener: Arc<dyn MediaOpener>,
         opts: PlayerOptions,
     ) -> Result<Arc<Player>, tonearm_playback::EngineError> {
+        let rg = opts.engine.dsp.replaygain.clone();
+        let skip_silence = opts.skip_silence;
         let (engine, engine_events) = Engine::start(output, opener, opts.engine.clone())?;
         let (events, _) = broadcast::channel(512);
         let rng = match opts.shuffle_seed {
@@ -143,6 +154,8 @@ impl Player {
             resume_ms: 0,
             stored_id: None,
             errors_in_row: 0,
+            rg,
+            skip_silence,
         };
         inner.restore();
         let inner = Arc::new(Mutex::new(inner));
@@ -193,6 +206,40 @@ impl Player {
     pub fn set_transitions(&self, t: Transitions) {
         if let Some(e) = &self.lock().engine {
             e.set_transitions(t);
+        }
+    }
+
+    /// Applies a processing profile; its ReplayGain settings take effect
+    /// from the next prepared item (the current one keeps its gain).
+    pub fn set_dsp(&self, cfg: &DspConfig, bypass: bool) {
+        let mut g = self.lock();
+        g.rg = if bypass {
+            ReplayGainConfig::default()
+        } else {
+            cfg.replaygain.clone()
+        };
+        if let Some(e) = &g.engine {
+            e.set_dsp(cfg, bypass);
+        }
+        g.refresh_next();
+    }
+
+    pub fn set_tempo(&self, speed: f32, pitch_semitones: f32) {
+        if let Some(e) = &self.lock().engine {
+            e.set_tempo(speed, pitch_semitones);
+        }
+    }
+
+    pub fn set_skip_silence(&self, mode: SkipSilence) {
+        let mut g = self.lock();
+        g.skip_silence = mode;
+        // Re-evaluated for the current item on its next load; apply the plain modes now.
+        if let Some(e) = &g.engine {
+            match mode {
+                SkipSilence::Off => e.set_skip_silence(false),
+                SkipSilence::On => e.set_skip_silence(true),
+                SkipSilence::AudiobooksOnly => {}
+            }
         }
     }
 
@@ -407,13 +454,49 @@ impl Inner {
         key
     }
 
-    fn play_item(key: u64, r: &Resolved) -> PlayItem {
+    /// Whether play position `k` is part of an album played in order: not
+    /// shuffled, and a neighbour in play order is from the same album.
+    fn album_in_order(&self, k: usize) -> bool {
+        if self.queue.shuffled() {
+            return false;
+        }
+        let Some(album) = self.queue.at(k).and_then(|i| i.meta.album.clone()) else {
+            return false;
+        };
+        let same = |j: Option<usize>| {
+            j.and_then(|j| self.queue.at(j))
+                .is_some_and(|i| i.meta.album.as_deref() == Some(album.as_str()))
+        };
+        same(k.checked_sub(1)) || same(Some(k + 1))
+    }
+
+    fn play_item(&self, key: u64, r: &Resolved, k: usize) -> PlayItem {
+        let album = self.album_in_order(k);
+        let ctx = if album {
+            PlayContext::Album
+        } else {
+            PlayContext::Other
+        };
+        let gain = replaygain::resolve(&self.rg, &r.gain, ctx);
         PlayItem {
             key,
             locator: r.locator.clone(),
             extension: r.extension.clone(),
-            allow_crossfade: true,
-            gain_mb: 0,
+            // No crossfade between album tracks played in order (A03 §6).
+            allow_crossfade: !album,
+            gain_mb: (gain.gain_db * 100.0).round() as i32,
+        }
+    }
+
+    /// Skip silence follows the setting and, for "audiobooks only", the item.
+    fn apply_skip_silence(&self, r: &Resolved) {
+        let on = match self.skip_silence {
+            SkipSilence::Off => false,
+            SkipSilence::On => true,
+            SkipSilence::AudiobooksOnly => r.audiobook,
+        };
+        if let Some(e) = &self.engine {
+            e.set_skip_silence(on);
         }
     }
 
@@ -444,8 +527,10 @@ impl Inner {
         self.queue.set_current(k);
         let item = self.queue.at(k).expect("resolved").clone();
         let key = self.key_for(&item.uid, &r, item.meta.duration_ms, start_ms);
+        self.apply_skip_silence(&r);
+        let item = self.play_item(key, &r, k);
         if let Some(e) = &self.engine {
-            e.load(Self::play_item(key, &r), start_ms, play);
+            e.load(item, start_ms, play);
         }
         self.loaded = Some(key);
         self.prepared = None;
@@ -493,8 +578,9 @@ impl Inner {
                     return;
                 }
                 let key = self.key_for(&item.uid, &r, item.meta.duration_ms, 0);
+                let next = self.play_item(key, &r, k);
                 if let Some(e) = &self.engine {
-                    e.set_next(Some(Self::play_item(key, &r)));
+                    e.set_next(Some(next));
                 }
                 self.prepared = Some((key, item.uid));
             }

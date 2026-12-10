@@ -107,6 +107,101 @@ pub const PRUNE_EMPTY_AFTER_SYNC: Key<bool> = Key::new(
 pub const AUTO_SYNC_DISABLED: Key<bool> =
     Key::new("library.auto_sync_disabled", Scope::Device, || false, any);
 
+// --- Audio processing and playback (spec A16, A03 §6–7) -------------------
+
+/// Global processing bypass: every output plays bit-perfect (A16.1).
+pub const DSP_GLOBAL_BYPASS: Key<bool> =
+    Key::new("dsp.global_bypass", Scope::Device, || false, any);
+/// Output whose profile is active (`kind:name`, set by the platform).
+pub const DSP_ACTIVE_OUTPUT: Key<String> = Key::new(
+    "dsp.active_output",
+    Scope::Device,
+    || "default".to_owned(),
+    |v| !v.is_empty() && v.len() <= 200,
+);
+
+/// Skip silence (A16.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipSilence {
+    #[default]
+    Off,
+    On,
+    /// Only while an audiobook plays.
+    AudiobooksOnly,
+}
+
+pub const DSP_SKIP_SILENCE: Key<SkipSilence> =
+    Key::new("dsp.skip_silence", Scope::Device, SkipSilence::default, any);
+
+/// Playback speed, 0.5–3.0 (A16.9; range ours, UNKNOWNS DSP-10).
+pub const PLAYBACK_SPEED: Key<f32> = Key::new(
+    "playback.speed",
+    Scope::Device,
+    || 1.0,
+    |v| crate::dsp::config::ranges::SPEED.contains(*v),
+);
+/// Pitch shift in semitones, ±12.
+pub const PLAYBACK_PITCH: Key<f32> = Key::new(
+    "playback.pitch_semitones",
+    Scope::Device,
+    || 0.0,
+    |v| crate::dsp::config::ranges::PITCH_SEMITONES.contains(*v),
+);
+
+/// Fade curves offered by the transition settings (spec A16 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FadeCurve {
+    Disabled,
+    Linear,
+    #[default]
+    Smooth,
+    Bungee,
+    Flat,
+}
+
+/// Crossfade and transport fades (A03 §6, A16 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TransitionSettings {
+    pub crossfade: bool,
+    pub fade_in_ms: u32,
+    pub fade_out_ms: u32,
+    pub in_curve: FadeCurve,
+    pub out_curve: FadeCurve,
+    pub transport_fade_ms: u32,
+    pub smart: bool,
+}
+
+impl Default for TransitionSettings {
+    fn default() -> Self {
+        TransitionSettings {
+            crossfade: false,
+            fade_in_ms: 6_000,
+            fade_out_ms: 6_000,
+            in_curve: FadeCurve::Smooth,
+            out_curve: FadeCurve::Smooth,
+            transport_fade_ms: 12,
+            smart: false,
+        }
+    }
+}
+
+pub const PLAYBACK_TRANSITIONS: Key<TransitionSettings> = Key::new(
+    "playback.transitions",
+    Scope::Synced,
+    TransitionSettings::default,
+    |t| t.fade_in_ms <= 20_000 && t.fade_out_ms <= 20_000 && t.transport_fade_ms <= 500,
+);
+
+/// Output format stage (A16.8). Applies when the output is (re)opened.
+pub const OUTPUT_FORMAT: Key<crate::dsp::output_format::OutputFormat> =
+    Key::new("output.format", Scope::Device, Default::default, |f| {
+        let ok = |r: Option<u32>| r.is_none_or(|r| (8_000..=768_000).contains(&r));
+        ok(f.max_rate) && ok(f.fixed_rate)
+    });
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +214,11 @@ mod tests {
         assert_eq!(QUEUES_RETAINED.default_value(), 15);
         assert!(!PLAYED_THRESHOLD_PCT.is_valid(&0));
         assert!(SORT_ARTICLES.default_value().contains(&"the".to_owned()));
+        assert!(PLAYBACK_SPEED.is_valid(&PLAYBACK_SPEED.default_value()));
+        assert!(!PLAYBACK_SPEED.is_valid(&4.0));
+        assert!(!PLAYBACK_PITCH.is_valid(&13.0));
+        assert!(PLAYBACK_TRANSITIONS.is_valid(&PLAYBACK_TRANSITIONS.default_value()));
+        assert!(OUTPUT_FORMAT.is_valid(&OUTPUT_FORMAT.default_value()));
+        assert!(DSP_ACTIVE_OUTPUT.is_valid(&DSP_ACTIVE_OUTPUT.default_value()));
     }
 }
