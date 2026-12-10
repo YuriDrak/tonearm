@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
     private var controller: MediaController? = null
 
     @Deprecated("Activity result API is used for the in-app request; this covers the startup one.")
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val images = permissions.indexOf(PhoneMusic.imagePermission)
         if (images >= 0 && grantResults.getOrNull(images) == PackageManager.PERMISSION_GRANTED) {
