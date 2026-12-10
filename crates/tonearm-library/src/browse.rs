@@ -138,6 +138,113 @@ impl Database {
         })
     }
 
+    /// One artist with counts over visible tracks, or `None` if it has none.
+    pub fn artist(&self, id: ArtistId) -> Result<Option<Artist>> {
+        let mut params = vec![Value::Integer(id.0)];
+        let wh = track_filter(&LibraryFilter::default(), &mut params);
+        self.read(|c| {
+            let sql = format!(
+                "SELECT ar.id, ar.provider_id, ar.name, COUNT(DISTINCT t.id), COUNT(DISTINCT t.album_id)
+                 FROM artist ar JOIN track_artist ta ON ta.artist_id = ar.id JOIN track t ON t.id = ta.track_id
+                 WHERE ar.id = ? AND {wh} GROUP BY ar.id"
+            );
+            Ok(c.query_row(&sql, params_from_iter(params), |r| {
+                Ok(Artist {
+                    id: ArtistId(r.get(0)?),
+                    provider_id: ProviderId(r.get(1)?),
+                    name: r.get(2)?,
+                    track_count: r.get(3)?,
+                    album_count: r.get(4)?,
+                })
+            })
+            .optional()?)
+        })
+    }
+
+    /// Number of albums with at least one visible track.
+    pub fn album_count(&self, filter: &LibraryFilter) -> Result<u64> {
+        let mut params = Vec::new();
+        let wh = track_filter(filter, &mut params);
+        self.read(|c| {
+            Ok(c.query_row(
+                &format!("SELECT COUNT(DISTINCT t.album_id) FROM track t WHERE t.album_id IS NOT NULL AND {wh}"),
+                params_from_iter(params),
+                |r| r.get::<_, i64>(0),
+            )? as u64)
+        })
+    }
+
+    /// Visible tracks of a genre, by artist, album and track number.
+    pub fn genre_tracks(&self, genre: GenreId, page: Page) -> Result<Vec<Track>> {
+        let mut params = vec![Value::Integer(genre.0)];
+        let wh = track_filter(&LibraryFilter::default(), &mut params);
+        params.push(Value::Integer(page.limit.into()));
+        params.push(Value::Integer(page.offset.into()));
+        self.read(|c| {
+            let sql = format!(
+                "SELECT {TRACK_COLS} FROM {TRACK_FROM}
+                 WHERE t.id IN (SELECT track_id FROM track_genre WHERE genre_id = ?) AND {wh}
+                 ORDER BY a.artist_sort, a.sort_key, COALESCE(t.disc_no, 1), t.track_no, t.id
+                 LIMIT ? OFFSET ?"
+            );
+            let mut s = c.prepare_cached(&sql)?;
+            Ok(s.query_map(params_from_iter(params), map_track)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Albums with at least one visible track credited to the artist, oldest first.
+    pub fn artist_albums(&self, artist: ArtistId) -> Result<Vec<Album>> {
+        let mut params = vec![Value::Integer(artist.0)];
+        let wh = track_filter(&LibraryFilter::default(), &mut params);
+        self.read(|c| {
+            let sql = format!(
+                "SELECT {ALBUM_COLS} FROM album a JOIN track t ON t.album_id = a.id
+                 WHERE a.id IN (SELECT t2.album_id FROM track t2 JOIN track_artist ta ON ta.track_id = t2.id
+                                WHERE ta.artist_id = ? AND t2.album_id IS NOT NULL) AND {wh}
+                 GROUP BY a.id ORDER BY a.year IS NULL, a.year, a.sort_key, a.id"
+            );
+            let mut s = c.prepare_cached(&sql)?;
+            Ok(s.query_map(params_from_iter(params), map_album)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Albums by the last time one of their tracks was played, newest first.
+    pub fn recently_played_albums(&self, limit: u32) -> Result<Vec<Album>> {
+        let mut params = Vec::new();
+        let wh = track_filter(&LibraryFilter::default(), &mut params);
+        params.push(Value::Integer(limit.min(Page::MAX_LIMIT).into()));
+        self.read(|c| {
+            let sql = format!(
+                "SELECT {ALBUM_COLS} FROM album a JOIN track t ON t.album_id = a.id
+                 LEFT JOIN track_user u ON u.track_id = t.id WHERE {wh}
+                 GROUP BY a.id HAVING MAX(u.last_played) IS NOT NULL
+                 ORDER BY MAX(u.last_played) DESC, a.id LIMIT ?"
+            );
+            let mut s = c.prepare_cached(&sql)?;
+            Ok(s.query_map(params_from_iter(params), map_album)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Most played visible tracks (at least one play), most first.
+    pub fn most_played_tracks(&self, limit: u32) -> Result<Vec<Track>> {
+        let mut params = Vec::new();
+        let wh = track_filter(&LibraryFilter::default(), &mut params);
+        params.push(Value::Integer(limit.min(Page::MAX_LIMIT).into()));
+        self.read(|c| {
+            let sql = format!(
+                "SELECT {TRACK_COLS} FROM {TRACK_FROM} JOIN track_user u ON u.track_id = t.id
+                 WHERE u.play_count > 0 AND {wh}
+                 ORDER BY u.play_count DESC, u.last_played DESC, t.id LIMIT ?"
+            );
+            let mut s = c.prepare_cached(&sql)?;
+            Ok(s.query_map(params_from_iter(params), map_track)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     /// Visible tracks credited to an artist (any role), by album then track number.
     pub fn artist_tracks(&self, artist: ArtistId, page: Page) -> Result<Vec<Track>> {
         let mut params = vec![Value::Integer(artist.0)];

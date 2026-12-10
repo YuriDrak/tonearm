@@ -22,6 +22,7 @@ uniffi::setup_scaffolding!();
 mod android;
 
 pub mod dsp;
+pub mod library;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
@@ -46,6 +47,7 @@ pub struct AlbumItem {
     pub artist: String,
     pub year: Option<i32>,
     pub track_count: u32,
+    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -62,6 +64,7 @@ pub struct TrackItem {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub album_id: Option<i64>,
     pub duration_ms: u64,
     pub track_no: Option<u32>,
 }
@@ -123,13 +126,33 @@ pub enum Command {
     Stop,
     Next,
     Previous,
-    Seek { position_ms: u64 },
-    SetVolume { volume: f64 },
-    SetShuffle { on: bool },
-    SetRepeat { mode: RepeatMode },
-    Jump { uid: String },
-    Remove { uid: String },
-    Start { index: u32, position_ms: u64 },
+    Seek {
+        position_ms: u64,
+    },
+    SetVolume {
+        volume: f64,
+    },
+    SetShuffle {
+        on: bool,
+    },
+    SetRepeat {
+        mode: RepeatMode,
+    },
+    Jump {
+        uid: String,
+    },
+    Remove {
+        uid: String,
+    },
+    Start {
+        index: u32,
+        position_ms: u64,
+    },
+    /// Moves a queue item to `to` (index in the queue after the move).
+    Move {
+        uid: String,
+        to: u32,
+    },
 }
 
 /// Receives player changes (called on a background thread).
@@ -178,7 +201,7 @@ impl std::fmt::Debug for Core {
     }
 }
 
-fn all_pages<T>(
+pub(crate) fn all_pages<T>(
     mut f: impl FnMut(Page) -> tonearm_library::Result<Vec<T>>,
 ) -> Result<Vec<T>, CoreError> {
     let mut out = Vec::new();
@@ -192,12 +215,13 @@ fn all_pages<T>(
     }
 }
 
-fn track_item(t: &Track) -> TrackItem {
+pub(crate) fn track_item(t: &Track) -> TrackItem {
     TrackItem {
         id: t.id.0,
         title: t.title.clone(),
         artist: t.artist_display.clone(),
         album: t.album_title.clone().unwrap_or_default(),
+        album_id: t.album_id.map(|a| a.0),
         duration_ms: t.duration_ms.unwrap_or(0),
         track_no: t.track_no,
     }
@@ -315,13 +339,7 @@ impl Core {
             )
         })?
         .into_iter()
-        .map(|a| AlbumItem {
-            id: a.id.0,
-            title: a.title,
-            artist: a.artist_display,
-            year: a.year,
-            track_count: a.track_count,
-        })
+        .map(library::album_item)
         .collect())
     }
 
@@ -459,6 +477,11 @@ impl Core {
             Command::Start { index, position_ms } => PlayerCommand::Start {
                 index: index as usize,
                 position_ms,
+            },
+            Command::Move { uid, to } => PlayerCommand::QueueMove {
+                uid,
+                to: to as usize,
+                if_version: None,
             },
         };
         match self.target() {
@@ -786,7 +809,7 @@ impl Core {
         });
     }
 
-    fn tracks(&self, ids: &[i64]) -> Result<Vec<Track>, CoreError> {
+    pub(crate) fn tracks(&self, ids: &[i64]) -> Result<Vec<Track>, CoreError> {
         ids.iter()
             .map(|id| self.app.library().get_track(TrackId(*id)).map_err(failed))
             .collect()

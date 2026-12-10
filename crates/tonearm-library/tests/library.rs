@@ -646,3 +646,73 @@ fn twenty_thousand_tracks_smoke() {
     // Generous bounds for unoptimised debug builds; budgets are checked in release later.
     assert!(search.as_millis() < 2_000 && browse.as_millis() < 2_000);
 }
+
+#[test]
+fn home_and_detail_queries() {
+    let db = Database::open_in_memory().unwrap();
+    let p = provider(&db, ProviderKind::Local, "Phone");
+    let mk = |rid: &str, artist: &str, album: &str, year: i32, genre: &str| {
+        input(
+            p,
+            T {
+                rid,
+                title: rid,
+                artists: &[artist],
+                album: Some((album, &[], Some(year))),
+                track_no: Some(1),
+                disc_no: None,
+                genres: &[genre],
+            },
+        )
+    };
+    let ids: Vec<TrackId> = db
+        .upsert_tracks(&[
+            mk("a1", "Ann", "Later", 2020, "Jazz"),
+            mk("a2", "Ann", "Earlier", 2001, "Jazz"),
+            mk("b1", "Bob", "Other", 2010, "Rock"),
+        ])
+        .unwrap()
+        .iter()
+        .map(|o| o.id)
+        .collect();
+
+    let ann = db
+        .artists(&all(), SortOrder::Asc, Page::first(10))
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "Ann")
+        .unwrap();
+    let a = db.artist(ann.id).unwrap().unwrap();
+    assert_eq!((a.track_count, a.album_count), (2, 2));
+    assert_eq!(db.album_count(&all()).unwrap(), 3);
+    let albums = db.artist_albums(ann.id).unwrap();
+    assert_eq!(
+        albums.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
+        ["Earlier", "Later"],
+        "oldest first"
+    );
+
+    let jazz = db
+        .genres(&all(), Page::first(10))
+        .unwrap()
+        .into_iter()
+        .find(|g| g.name == "Jazz")
+        .unwrap();
+    assert_eq!(db.genre_tracks(jazz.id, Page::first(10)).unwrap().len(), 2);
+
+    assert!(db.recently_played_albums(10).unwrap().is_empty());
+    assert!(db.most_played_tracks(10).unwrap().is_empty());
+    db.record_play(ids[2], PlayOutcome::Played, 100, 1).unwrap();
+    db.record_play(ids[0], PlayOutcome::Played, 200, 1).unwrap();
+    db.record_play(ids[2], PlayOutcome::Played, 300, 1).unwrap();
+    let recent = db.recently_played_albums(10).unwrap();
+    assert_eq!(
+        recent.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
+        ["Other", "Later"]
+    );
+    let top = db.most_played_tracks(10).unwrap();
+    assert_eq!(
+        top.iter().map(|t| t.id).collect::<Vec<_>>(),
+        [ids[2], ids[0]]
+    );
+}
