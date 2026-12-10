@@ -16,6 +16,10 @@ Scope (owner, 2026-12-10): media sources limited to Navidrome/Subsonic and Jelly
 
 Last updated: 2026-12-10, end of the phase 1 build-out (slices 3–5, 11, playlists). Phase 1 is code-complete; only D7 and the `--player` run on the Pi still need checks the owner can run.
 
+**Release 0.1.0** (2026-12-10): first public release. Signed Android APK attached to the
+[GitHub release](https://github.com/YuriDrak/tonearm/releases/tag/v0.1.0); signing and the
+release checklist are in `docs/releasing.md`.
+
 ## Phase 1 — Linux desktop client (definition of done)
 
 Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) do not start until every box below is ticked. Slices: ARCHITECTURE.md §16.
