@@ -47,9 +47,9 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | Status | Count |
 |---|---|
 | verified | 0 |
-| done | 9 |
-| partial | 27 |
-| not started | 119 |
+| done | 10 |
+| partial | 29 |
+| not started | 116 |
 
 Done features so far: the remote protocol (R1–R7) and the hub extension (R11). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
@@ -66,13 +66,13 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | A01.5 | SMB v2/v3 | 7 | not started | |
 | A01.6 | WebDAV | 7 | not started | |
 | A01.7 | Cloud drives (Google Drive, OneDrive, Dropbox, Box, pCloud) | 7 | not started | |
-| A01.8 | Subsonic / OpenSubsonic / Navidrome | 7 | not started | |
-| A01.9 | Jellyfin (incl. Quick Connect) | 7 | not started | |
-| A01.10 | Emby | 7 | not started | |
+| A01.8 | Subsonic / OpenSubsonic / Navidrome | 7 | done | Token/legacy auth, API >= 1.13 check, search3 fast sync per music folder, compatibility mode, OpenSubsonic fields, download/stream with optional transcoding. Verified against the owner's Navidrome 0.64.2 (10 tracks synced, 4 played via stored credentials). Missing: playlists, scrobbling, extra metadata fetch |
+| A01.9 | Jellyfin (incl. Quick Connect) | 7 | partial | Login, Quick Connect API, music/audiobook views with exclusions, sync, streams; fake-server tests. Missing: Quick Connect in the UI, playlists, progress reporting; not run against a real server |
+| A01.10 | Emby | 7 | partial | Same module as Jellyfin (Emby header and listing path); fake-server tests; not run against a real server |
 | A01.11 | Plex (web auth, Home, Full sync) | 7 | not started | |
 | A01.12 | Kodi | 7 | not started | |
 | A01.13 | Audiobookshelf | 7 | not started | |
-| A01.14 | Sync engine: full/differential, triggers, checkpointing | 2, 7 | partial | Local: differential vs full, resumable batches, removals, pruning, sync state and report. Triggers/scheduling and network providers pending |
+| A01.14 | Sync engine: full/differential, triggers, checkpointing | 2, 7 | partial | Local: differential vs full, resumable batches, removals, pruning, sync state and report. Shared Ingest (batched upserts, removals only after complete listings) used by network providers. Triggers/scheduling pending |
 | A01.15 | Provider playlists: import and sync modes | 4, 7 | not started | |
 | A01.16 | Global filter (providers, libraries, playable-only, offline-only) | 1, 8 | partial | Provider, media-kind and favourites filters done; offline/playable filters wait for slice 8 |
 
@@ -308,4 +308,5 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | Tags | MP4 files tagged in QuickTime `mdta` layout (e.g. FFmpeg `-movflags use_metadata_tags`) show no tags | Low priority; music taggers write iTunes `ilst` atoms, which are read |
 | Local sync | Changing tag options needs a full sync to apply to unchanged files | The settings UI will offer a full sync after such changes (slice 5) |
 | Local sync | Identity is the absolute path; moving the library folder re-adds tracks and loses user data | Path-independent identity (content hash or relative path per root) before the Android slice |
+| Sources | Owner's Navidrome (Orange Pi, Docker) serves files at ~0.2-0.3 MB/s in total (disk 95 MB/s, SSH 3.2 MB/s), so first audio of a FLAC takes ~2.3 s; later tracks are prepared during playback | Owner: check the Docker port proxy / network path on the Pi. App: offer Opus transcoding for slow links in the source settings |
 | Library | Ingest repeats album/artist lookups per track (≈160 µs/track release) | Batch-level cache when 100k-track budgets are measured |
