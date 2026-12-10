@@ -30,6 +30,7 @@ pub mod relay;
 pub mod replica;
 pub mod request;
 pub mod server;
+pub mod store;
 pub mod trust;
 pub mod wire;
 

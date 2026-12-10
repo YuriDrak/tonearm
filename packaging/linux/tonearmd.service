@@ -1,0 +1,27 @@
+# systemd unit for the home hub (Orange Pi / Raspberry Pi).
+# Install: copy the binary to /usr/local/bin/tonearmd, this file to
+# /etc/systemd/system/, then: systemctl enable --now tonearmd
+# Read the pairing code with: journalctl -u tonearmd | grep "Pairing code"
+[Unit]
+Description=Tonearm home hub
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=tonearmd
+Environment=XDG_DATA_HOME=/var/lib
+# Add --player (full build) to also play through the board's audio output.
+ExecStart=/usr/local/bin/tonearmd
+Restart=on-failure
+RestartSec=5
+# Hardening: the hub needs only the network and its state directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

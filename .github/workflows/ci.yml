@@ -56,4 +56,15 @@ jobs:
           echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
       - run: cargo install cargo-ndk --locked
-      - run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 build --workspace --exclude tonearm-desktop --locked
+      - run: cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 build --workspace --exclude tonearm-desktop --exclude tonearm-linux --exclude tonearmd --locked
+
+  pi-cross:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      # Static hub-only daemon for ARM boards (docs/pi-hub.md).
+      - run: cargo build --release --locked -p tonearmd --no-default-features --target aarch64-unknown-linux-musl

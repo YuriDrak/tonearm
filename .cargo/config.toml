@@ -1,0 +1,5 @@
+# Static hub-only daemon for ARM boards (Orange Pi, Raspberry Pi):
+#   cargo build --release -p tonearmd --no-default-features --target aarch64-unknown-linux-musl
+# Pure Rust, so Rust's bundled linker is enough (no cross C toolchain).
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"

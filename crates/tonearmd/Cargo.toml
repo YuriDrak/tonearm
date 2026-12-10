@@ -1,0 +1,25 @@
+[package]
+name = "tonearmd"
+description = "Headless daemon for an always-on board (Orange Pi, Raspberry Pi): remote-control hub (PROTOCOL.md §16) and optional player."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["player"]
+# Also play audio (library folders, ALSA/PipeWire output). Off for a hub-only
+# build, which is pure Rust and cross-compiles without a C toolchain.
+player = ["dep:tonearm-app", "dep:tonearm-playback"]
+
+[dependencies]
+tonearm-remote = { path = "../tonearm-remote" }
+tonearm-app = { path = "../tonearm-app", optional = true }
+tonearm-playback = { path = "../tonearm-playback", optional = true }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true
