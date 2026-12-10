@@ -334,7 +334,7 @@ async fn serve(
                         let _ = server.emit(Signal::Seeked { position }).await;
                     }
                 }
-                Ok(BackendEvent::Queue(_)) => {}
+                Ok(BackendEvent::Queue(_) | BackendEvent::Custom { .. }) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     let s = server.imp().player.snapshot();
                     let all: Vec<String> = ["playback", "current", "repeat", "shuffle", "volume"]

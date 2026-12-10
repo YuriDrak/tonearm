@@ -93,10 +93,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for f in &add_folders {
         core.add_music_folder(f)?;
     }
-    let ui = tonearm_desktop::build(core.clone(), warning)?;
+    // Remote control is optional: the app works without it.
+    let remote = match tonearm_app::remote::RemoteService::start(
+        core.player().clone(),
+        core.data_dir(),
+        None,
+    ) {
+        Ok(r) => Some(Arc::new(r)),
+        Err(e) => {
+            tracing::warn!(error = %e, "remote control disabled");
+            None
+        }
+    };
+    let ui = tonearm_desktop::build(core.clone(), remote.clone(), warning)?;
     #[cfg(target_os = "linux")]
     let _mpris = start_mpris(&core, &ui.window);
     ui.window.run()?;
+    drop(ui);
+    if let Some(r) = remote.and_then(|r| Arc::try_unwrap(r).ok()) {
+        r.shutdown();
+    }
     core.shutdown();
     Ok(())
 }

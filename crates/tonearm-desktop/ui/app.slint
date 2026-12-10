@@ -7,6 +7,7 @@ export struct AlbumRow { id: int, title: string, artist: string, detail: string 
 export struct ArtistRow { id: int, name: string, detail: string }
 export struct TrackRow { title: string, artist: string, album: string, duration: string, number: string }
 export struct QueueRow { uid: string, title: string, artist: string, duration: string, current: bool, unavailable: bool }
+export struct DeviceRow { id: string, name: string, detail: string, online: bool, paired: bool, hub: bool, controllable: bool }
 
 component NavItem inherits Rectangle {
     in property <string> text;
@@ -46,7 +47,7 @@ export component AppWindow inherits Window {
     min-height: 420px;
     background: Palette.background;
 
-    // 0 albums, 1 artists, 2 tracks (list in `tracks`), 3 queue, 4 folders
+    // 0 albums, 1 artists, 2 tracks (list in `tracks`), 3 queue, 4 folders, 5 devices
     in-out property <int> page: 0;
     in property <[AlbumRow]> albums;
     in property <[ArtistRow]> artists;
@@ -68,6 +69,16 @@ export component AppWindow inherits Window {
     in property <float> volume: 1.0;
     in property <bool> shuffle;
     in property <int> repeat; // 0 off, 1 all, 2 one
+
+    // Remote control
+    in property <bool> remote-enabled;
+    in property <string> my-name;
+    in property <string> my-id;
+    in property <string> pairing-code;
+    in property <string> hub-status;
+    in property <[DeviceRow]> devices;
+    // Name of the device being controlled; empty = this device.
+    in property <string> controlling;
 
     callback show-albums();
     callback show-artists();
@@ -93,6 +104,14 @@ export component AppWindow inherits Window {
     callback queue-clear();
     callback add-folder(string);
     callback rescan(bool);
+    callback show-devices();
+    callback allow-pairing();
+    callback pair-device(string, string);
+    callback control-device(string);
+    callback control-local();
+    callback forget-device(string);
+    callback move-to(string);
+    callback play-here();
 
     VerticalLayout {
         HorizontalLayout {
@@ -114,6 +133,7 @@ export component AppWindow inherits Window {
                     NavItem { text: "Tracks"; selected: root.page == 2 && root.tracks-all; clicked => { root.show-all-tracks(); } }
                     NavItem { text: "Queue (" + root.queue.length + ")"; selected: root.page == 3; clicked => { root.show-queue(); } }
                     NavItem { text: "Music folders"; selected: root.page == 4; clicked => { root.show-folders(); } }
+                    NavItem { text: "Devices"; selected: root.page == 5; clicked => { root.show-devices(); } }
                     Rectangle { vertical-stretch: 1; }
                     Text {
                         text: root.status;
@@ -233,6 +253,68 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { vertical-stretch: 1; }
                 }
+                if root.page == 5: VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text { text: "Devices"; font-size: 20px; font-weight: 700; }
+                    if !root.remote-enabled: Text { text: "Remote control is not available on this device."; }
+                    if root.remote-enabled: VerticalLayout {
+                        spacing: 10px;
+                        Text { text: "This device: " + root.my-name + "  (" + root.my-id + ")"; color: Palette.foreground.transparentize(30%); }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Button { text: "Allow pairing"; clicked => { root.allow-pairing(); } }
+                            Text { text: root.pairing-code == "" ? "" : "Code: " + root.pairing-code; font-size: 18px; font-weight: 700; vertical-alignment: center; }
+                        }
+                        Text { text: "Hub: " + root.hub-status; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            addr := LineEdit { placeholder-text: "host:port of a hub or device"; horizontal-stretch: 2; }
+                            code := LineEdit { placeholder-text: "code"; horizontal-stretch: 1; }
+                            Button { text: "Pair"; clicked => { root.pair-device(addr.text, code.text); code.text = ""; } }
+                        }
+                    }
+                    ListView {
+                        for d in root.devices: RowArea {
+                            height: 48px;
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 8px;
+                                Rectangle {
+                                    width: 10px; height: 10px; y: (parent.height - self.height) / 2;
+                                    border-radius: 5px;
+                                    background: d.online ? #2e9e4f : #9a9a9a;
+                                    accessible-role: text;
+                                    accessible-label: d.online ? "online" : "offline";
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text { text: d.name + (d.hub ? "  (hub)" : "") + (d.paired ? "" : "  · not paired"); font-weight: 600; overflow: elide; }
+                                    Text { text: d.detail; font-size: 11px; overflow: elide; color: Palette.foreground.transparentize(40%); }
+                                }
+                                if d.controllable: Button { text: "Control"; clicked => { root.control-device(d.id); } }
+                                if d.controllable: Button { text: "Play there"; clicked => { root.move-to(d.id); } }
+                                if d.paired: Button { text: "Forget"; clicked => { root.forget-device(d.id); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // ---- remote banner ----
+        if root.controlling != "": Rectangle {
+            height: 38px;
+            background: Palette.accent-background;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                spacing: 8px;
+                Text { text: "Controlling " + root.controlling; color: Palette.accent-foreground; vertical-alignment: center; font-weight: 700; horizontal-stretch: 1; }
+                Button { text: "Play on this device"; clicked => { root.play-here(); } }
+                Button { text: "Back to this device"; clicked => { root.control-local(); } }
             }
         }
         // ---- now playing bar ----

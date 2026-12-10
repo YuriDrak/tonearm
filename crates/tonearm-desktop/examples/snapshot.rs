@@ -116,7 +116,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     core.add_music_folder(&music)?;
     core.scan(false, &Default::default(), &mut |_| {})?;
 
-    let ui = tonearm_desktop::build(core.clone(), Some("Scan done: 9 files, 9 added".into()))?;
+    let remote = Arc::new(tonearm_app::remote::RemoteService::start(
+        core.player().clone(),
+        &dir.path().join("data"),
+        Some(tonearm_app::remote::RemoteConfig {
+            name: "Studio desk".into(),
+            port: 0,
+            discovery: false,
+            ..Default::default()
+        }),
+    )?);
+    let ui = tonearm_desktop::build(
+        core.clone(),
+        Some(remote),
+        Some("Scan done: 9 files, 9 added".into()),
+    )?;
     let w = &ui.window;
     w.show()?;
     render(&window, &out.join("1-albums.png"));
@@ -135,6 +149,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     render(&window, &out.join("5-folders.png"));
     w.invoke_search("sky".into());
     render(&window, &out.join("6-search.png"));
+    w.invoke_show_devices();
+    w.invoke_allow_pairing();
+    render(&window, &out.join("7-devices.png"));
     core.shutdown();
     Ok(())
 }

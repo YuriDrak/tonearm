@@ -12,9 +12,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tonearm_app::{AppCore, Playback, PlayerCommand, Repeat};
+use tonearm_app::remote::{RemoteControl, RemoteService};
+use tonearm_app::{
+    AppCore, InsertAt, NamedPosition, Playback, PlayerCommand, PlayerState, QueueItem, Repeat,
+};
 use tonearm_core::model::{AlbumSort, LibraryFilter, Page, SortOrder, Track, TrackSort};
 use tonearm_core::{AlbumId, ArtistId};
+use tonearm_remote::DeviceId;
 
 slint::include_modules!();
 
@@ -35,9 +39,41 @@ fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
 /// Shared between UI callbacks and worker threads.
 struct State {
     core: Arc<AppCore>,
+    remote: Option<Arc<RemoteService>>,
+    /// The other device being controlled; `None` = this device.
+    target: Mutex<Option<Arc<RemoteControl>>>,
     /// The track list currently shown (index → track for play/enqueue).
     tracks: Mutex<Vec<Track>>,
     scanning: AtomicBool,
+}
+
+impl State {
+    fn target(&self) -> Option<Arc<RemoteControl>> {
+        self.target.lock().unwrap().clone().filter(|t| t.is_alive())
+    }
+
+    /// State, queue and position of the player the UI shows.
+    fn view(&self, with_queue: bool) -> (PlayerState, Vec<QueueItem>, u64) {
+        match self.target() {
+            Some(t) => (
+                t.state().unwrap_or_default(),
+                if with_queue { t.queue() } else { Vec::new() },
+                t.position_ms(),
+            ),
+            None => {
+                let p = self.core.player();
+                (
+                    p.snapshot(),
+                    if with_queue {
+                        p.queue_items()
+                    } else {
+                        Vec::new()
+                    },
+                    p.position_ms(),
+                )
+            }
+        }
+    }
 }
 
 type Ui = slint::Weak<AppWindow>;
@@ -245,8 +281,7 @@ fn rescan(st: &Arc<State>, ui: &Ui, full: bool) {
 
 /// Pushes player state (and optionally the queue) into the window.
 fn apply_player(st: &State, w: &AppWindow, with_queue: bool) {
-    let player = st.core.player();
-    let s = player.snapshot();
+    let (s, queue, pos) = st.view(with_queue);
     let item = s.current.as_ref().map(|c| &c.item);
     w.set_np_title(
         item.map(|i| i.meta.title.clone())
@@ -272,11 +307,12 @@ fn apply_player(st: &State, w: &AppWindow, with_queue: bool) {
         Repeat::All => 1,
         Repeat::One => 2,
     });
-    apply_position(st, w);
+    w.set_position_ms(pos as f32);
+    w.set_position_text(fmt_ms(pos).into());
+    w.set_controlling(st.target().map(|t| t.name()).unwrap_or_default().into());
     if with_queue {
         let cur = s.current.as_ref().map(|c| c.index);
-        let rows: Vec<QueueRow> = player
-            .queue_items()
+        let rows: Vec<QueueRow> = queue
             .into_iter()
             .enumerate()
             .map(|(i, q)| QueueRow {
@@ -293,15 +329,168 @@ fn apply_player(st: &State, w: &AppWindow, with_queue: bool) {
 }
 
 fn apply_position(st: &State, w: &AppWindow) {
-    let pos = st.core.player().position_ms();
+    let pos = match st.target() {
+        Some(t) => t.position_ms(),
+        None => st.core.player().position_ms(),
+    };
     w.set_position_ms(pos as f32);
     w.set_position_text(fmt_ms(pos).into());
 }
 
-fn command(st: &State, w: &AppWindow, c: PlayerCommand) {
-    if let Err(e) = st.core.player().command(c) {
-        w.set_status(e.message.into());
+/// Runs a player command on the device the UI controls. Remote commands go
+/// over the network, so they run off the UI thread.
+fn command(st: &Arc<State>, w: &AppWindow, c: PlayerCommand) {
+    match st.target() {
+        None => {
+            if let Err(e) = st.core.player().command(c) {
+                w.set_status(e.message.into());
+            }
+        }
+        Some(t) => background(
+            &w.as_weak(),
+            move || t.command(c).map(|_| ()),
+            |w, r| {
+                if let Err(e) = r {
+                    w.set_status(format!("Remote: {e}").into());
+                }
+            },
+        ),
     }
+}
+
+/// Plays `tracks` from `start` on the controlled device.
+fn play_tracks(st: &Arc<State>, w: &AppWindow, tracks: &[Track], start: usize) {
+    if st.target().is_none() {
+        if let Err(e) = st.core.play_tracks(tracks, start) {
+            w.set_status(e.to_string().into());
+        }
+        return;
+    }
+    match st.core.items_for(tracks) {
+        Ok(items) => command(
+            st,
+            w,
+            PlayerCommand::QueueReplace {
+                items,
+                start_index: start,
+                position_ms: 0,
+                play: true,
+            },
+        ),
+        Err(e) => w.set_status(e.to_string().into()),
+    }
+}
+
+fn enqueue(st: &Arc<State>, w: &AppWindow, tracks: &[Track], next: bool) {
+    match st.core.items_for(tracks) {
+        Ok(items) => command(
+            st,
+            w,
+            PlayerCommand::QueueInsert {
+                at: InsertAt::Named(if next {
+                    NamedPosition::Next
+                } else {
+                    NamedPosition::End
+                }),
+                items,
+                if_version: None,
+            },
+        ),
+        Err(e) => w.set_status(e.to_string().into()),
+    }
+}
+
+fn refresh_devices(st: &Arc<State>, ui: &Ui) {
+    let Some(remote) = st.remote.clone() else {
+        return;
+    };
+    background(
+        ui,
+        move || (remote.devices(), remote.hub_status(), remote.config().hub),
+        |w, (devices, status, hub)| {
+            let rows: Vec<DeviceRow> = devices
+                .into_iter()
+                .map(|d| {
+                    let playing = d.state.as_ref().and_then(|s| {
+                        s.current
+                            .as_ref()
+                            .map(|c| (s.playback, c.item.meta.title.clone()))
+                    });
+                    let detail = match playing {
+                        Some((Playback::Playing, t)) => format!("Playing: {t}"),
+                        Some((_, t)) => format!("Paused: {t}"),
+                        None => d.addr.clone().unwrap_or_default(),
+                    };
+                    DeviceRow {
+                        id: d
+                            .id
+                            .as_ref()
+                            .map(|i| i.to_string())
+                            .unwrap_or_default()
+                            .into(),
+                        name: d.name.into(),
+                        detail: detail.into(),
+                        online: d.online,
+                        paired: d.paired,
+                        hub: d.is_hub,
+                        controllable: d.paired && !d.is_hub && d.id.is_some(),
+                    }
+                })
+                .collect();
+            w.set_devices(model(rows));
+            w.set_hub_status(
+                match (hub, status) {
+                    (None, _) => "not paired with a hub".to_owned(),
+                    (Some(a), Some(tonearm_remote::hub::UplinkStatus::Online)) => {
+                        format!("online ({a})")
+                    }
+                    (Some(a), Some(tonearm_remote::hub::UplinkStatus::Offline(e))) => {
+                        format!("offline ({a}): {e}")
+                    }
+                    (Some(a), _) => format!("connecting to {a}…"),
+                }
+                .into(),
+            );
+        },
+    );
+}
+
+/// Makes `t` the controlled device and follows its changes.
+fn set_target(st: &Arc<State>, ui: &Ui, t: Option<Arc<RemoteControl>>) {
+    *st.target.lock().unwrap() = t.clone();
+    if let Some(w) = ui.upgrade() {
+        apply_player(st, &w, true);
+    }
+    let Some(t) = t else { return };
+    if INLINE.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut rx = t.subscribe();
+    let (st, ui) = (st.clone(), ui.clone());
+    std::thread::spawn(move || {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            let done = matches!(rx.blocking_recv(), Err(RecvError::Closed));
+            let still = st
+                .target
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|x| Arc::ptr_eq(x, &t));
+            if !still {
+                return;
+            }
+            let (st2, ui2) = (st.clone(), ui.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = ui2.upgrade() {
+                    apply_player(&st2, &w, true);
+                }
+            });
+            if done || !t.is_alive() {
+                return;
+            }
+        }
+    });
 }
 
 fn wire(st: &Arc<State>, w: &AppWindow) {
@@ -412,9 +601,7 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
     });
     on!(st, ui, on_play_track, |w, i| {
         let tracks = st.tracks.lock().unwrap().clone();
-        if let Err(e) = st.core.play_tracks(&tracks, i as usize) {
-            w.set_status(e.to_string().into());
-        }
+        play_tracks(st, &w, &tracks, i as usize);
     });
     on!(st, ui, on_play_all, |w, shuffle| {
         let tracks = st.tracks.lock().unwrap().clone();
@@ -427,19 +614,15 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
         } else {
             0
         };
-        if let Err(e) = st.core.play_tracks(&tracks, start) {
-            w.set_status(e.to_string().into());
-        }
+        play_tracks(st, &w, &tracks, start);
         if shuffle {
             command(st, &w, PlayerCommand::SetShuffle(true));
         }
     });
     on!(st, ui, on_queue_track, |w, i, next| {
         let t = st.tracks.lock().unwrap().get(i as usize).cloned();
-        if let Some(t) = t
-            && let Err(e) = st.core.enqueue(&[t], next)
-        {
-            w.set_status(e.to_string().into());
+        if let Some(t) = t {
+            enqueue(st, &w, &[t], next);
         }
     });
     on!(st, ui, on_toggle, |w| command(
@@ -470,11 +653,11 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
         }
     ));
     on!(st, ui, on_toggle_shuffle, |w| {
-        let on = !st.core.player().snapshot().shuffle;
+        let on = !st.view(false).0.shuffle;
         command(st, &w, PlayerCommand::SetShuffle(on));
     });
     on!(st, ui, on_cycle_repeat, |w| {
-        let next = match st.core.player().snapshot().repeat {
+        let next = match st.view(false).0.repeat {
             Repeat::Off => Repeat::All,
             Repeat::All => Repeat::One,
             Repeat::One => Repeat::Off,
@@ -525,6 +708,117 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
             Err(e) => w.set_status(e.to_string().into()),
         }
     });
+    on!(st, ui, on_show_devices, |w| {
+        w.set_page(5);
+        refresh_devices(st, &ui);
+    });
+    on!(st, ui, on_allow_pairing, |w| {
+        if let Some(r) = &st.remote {
+            let code = r.open_pairing();
+            let shown = format!(
+                "{} {}",
+                &code[..code.len().min(3)],
+                &code[code.len().min(3)..]
+            );
+            w.set_pairing_code(shown.into());
+        }
+    });
+    on!(st, ui, on_pair_device, |w, addr, code| {
+        let Some(r) = st.remote.clone() else { return };
+        let (addr, code) = (addr.trim().to_owned(), code.trim().to_owned());
+        let st2 = st.clone();
+        let ui2 = ui.clone();
+        w.set_status(format!("Pairing with {addr}…").into());
+        background(
+            &ui,
+            move || r.pair(&addr, &code),
+            move |w, res| {
+                match res {
+                    Ok(d) => w.set_status(
+                        format!(
+                            "Paired with {}{}",
+                            d.name,
+                            if d.is_hub { " (hub)" } else { "" }
+                        )
+                        .into(),
+                    ),
+                    Err(e) => w.set_status(format!("Pairing failed: {e}").into()),
+                }
+                refresh_devices(&st2, &ui2);
+            },
+        );
+    });
+    on!(st, ui, on_control_device, |w, id| {
+        let (Some(r), Some(id)) = (st.remote.clone(), DeviceId::parse(&id)) else {
+            return;
+        };
+        let (st2, ui2) = (st.clone(), ui.clone());
+        w.set_status("Connecting…".into());
+        background(
+            &ui,
+            move || r.control(&id),
+            move |w, res| match res {
+                Ok(t) => {
+                    w.set_status(format!("Controlling {}", t.name()).into());
+                    set_target(&st2, &ui2, Some(t));
+                }
+                Err(e) => w.set_status(format!("Cannot connect: {e}").into()),
+            },
+        );
+    });
+    on!(st, ui, on_control_local, |w| {
+        let _ = w;
+        set_target(st, &ui, None);
+    });
+    on!(st, ui, on_forget_device, |w, id| {
+        let _ = w;
+        if let (Some(r), Some(id)) = (&st.remote, DeviceId::parse(&id)) {
+            if st.target().is_some_and(|t| t.device_id() == id) {
+                set_target(st, &ui, None);
+            }
+            r.forget(&id);
+            refresh_devices(st, &ui);
+        }
+    });
+    on!(st, ui, on_move_to, |w, id| {
+        let (Some(r), Some(id)) = (st.remote.clone(), DeviceId::parse(&id)) else {
+            return;
+        };
+        let (st2, ui2) = (st.clone(), ui.clone());
+        w.set_status("Moving playback…".into());
+        background(
+            &ui,
+            move || {
+                let t = r.control(&id)?;
+                r.play_there(&t)?;
+                Ok::<_, tonearm_app::remote::RemoteServiceError>(t)
+            },
+            move |w, res| match res {
+                Ok(t) => {
+                    w.set_status(format!("Playing on {}", t.name()).into());
+                    set_target(&st2, &ui2, Some(t));
+                }
+                Err(e) => w.set_status(format!("Cannot move playback: {e}").into()),
+            },
+        );
+    });
+    on!(st, ui, on_play_here, |w| {
+        let (Some(r), Some(t)) = (st.remote.clone(), st.target()) else {
+            return;
+        };
+        let (st2, ui2) = (st.clone(), ui.clone());
+        background(
+            &ui,
+            move || r.play_here(&t),
+            move |w, res| match res {
+                Ok(()) => {
+                    w.set_status("Playing on this device".into());
+                    set_target(&st2, &ui2, None);
+                }
+                Err(e) => w.set_status(format!("Cannot move playback: {e}").into()),
+            },
+        );
+    });
     on!(st, ui, on_rescan, |w, full| {
         let _ = w;
         rescan(st, &ui, full);
@@ -567,6 +861,25 @@ fn watch_player(st: &Arc<State>, ui: &Ui) {
         .expect("spawn UI event thread");
 }
 
+/// Refreshes the device list when the remote service reports changes.
+fn watch_remote(st: &Arc<State>, ui: &Ui, r: &RemoteService) {
+    let mut rx = r.subscribe();
+    let (st, ui) = (st.clone(), ui.clone());
+    std::thread::spawn(move || {
+        use tokio::sync::broadcast::error::RecvError;
+        while !matches!(rx.blocking_recv(), Err(RecvError::Closed)) {
+            let (st, ui2) = (st.clone(), ui.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = ui2.upgrade()
+                    && w.get_page() == 5
+                {
+                    refresh_devices(&st, &ui2);
+                }
+            });
+        }
+    });
+}
+
 /// A running UI: the window plus the timer that keeps the position moving.
 pub struct DesktopUi {
     pub window: AppWindow,
@@ -583,16 +896,27 @@ impl std::fmt::Debug for DesktopUi {
 /// following the player. `notice` is shown in the status line.
 pub fn build(
     core: Arc<AppCore>,
+    remote: Option<Arc<RemoteService>>,
     notice: Option<String>,
 ) -> Result<DesktopUi, slint::PlatformError> {
     let st = Arc::new(State {
         core: core.clone(),
+        remote: remote.clone(),
+        target: Mutex::new(None),
         tracks: Mutex::new(Vec::new()),
         scanning: AtomicBool::new(false),
     });
     let w = AppWindow::new()?;
     wire(&st, &w);
     let ui = w.as_weak();
+    if let Some(r) = &remote {
+        w.set_remote_enabled(true);
+        w.set_my_name(r.name().into());
+        w.set_my_id(r.device_id().to_string().into());
+        if !INLINE.load(Ordering::SeqCst) {
+            watch_remote(&st, &ui, r);
+        }
+    }
     if !INLINE.load(Ordering::SeqCst) {
         watch_player(&st, &ui);
     }

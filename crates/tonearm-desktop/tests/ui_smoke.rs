@@ -64,7 +64,7 @@ fn browse_play_and_queue() {
     );
 
     // First start without folders: the folders page is shown.
-    let ui = tonearm_desktop::build(core.clone(), None).unwrap();
+    let ui = tonearm_desktop::build(core.clone(), None, None).unwrap();
     let w = &ui.window;
     w.show().unwrap();
     assert_eq!(w.get_page(), 4);

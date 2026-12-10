@@ -25,7 +25,7 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | D4 | Play history and play/skip counts recorded with thresholds (app tests) | done (`tonearm-app` tests) |
 | D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | done: `tonearm-linux::mpris`, D-Bus integration test on a private bus (CI too); registered live on KDE |
 | D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | partial: daemon done (hub, optional `--player`), static aarch64 musl build (3 MB) here and in CI, systemd unit, docs/pi-hub.md. **Needs the owner:** a run on the board |
-| D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | partial: `tonearm-app::remote::RemoteService` does all of it (app-level test with hub + two instances); desktop UI and two-machine run pending |
+| D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | done in code: `RemoteService` (app test: direct + relayed control, moves both ways) and the Devices page (UI test drives pairing, control, play there/here). **Needs the owner:** a run across two machines and the Pi |
 | D8 | Playlists: create, edit, M3U import/export (library tests) | not started |
 | D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | partial: all jobs defined (incl. `pi-cross`, D-Bus tests); not run yet (no GitHub remote) |
 
@@ -40,9 +40,9 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | Status | Count |
 |---|---|
 | verified | 0 |
-| done | 8 |
+| done | 9 |
 | partial | 25 |
-| not started | 122 |
+| not started | 121 |
 
 Done features so far: the remote protocol (R1–R7) and the hub extension (R11). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
@@ -272,8 +272,8 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | R4 | Shared state: deltas, paging, replicas, clock offset | Phase 3 | done | |
 | R5 | Commands, grants, optimistic concurrency | Phase 3 | done | |
 | R6 | Handoff between players | Phase 3 | done | |
-| R7 | Device list aggregation | Phase 3 | done | Library-level helpers only; device-list UI in slice 11 |
-| R8 | Controller UI in the app | 11 | not started | |
+| R7 | Device list aggregation | Phase 3 | done | Merged list in `RemoteService::devices` (pinned peers + hub registry + mDNS); shown on the Devices page |
+| R8 | Controller UI in the app | 11 | done | Desktop Devices page: pairing code, pair by address+code, hub status, device list with live state, Control / Play there / Play on this device / Forget; transport, queue and play actions follow the controlled device |
 | R9 | Headless Linux player (`tonearmd`) | 11 | partial | Hub always, player with `--player`; static aarch64 hub build. Not yet run on the board |
 | R10 | Android: remote server in the playback service | 11 | not started | |
 | R11 | Hub: registry, state cache, end-to-end relay (PROTOCOL.md §16) | 11 | done | `tonearm-remote::hub` + `relay`; three-instance localhost test (pair, register, relay control, state cache, offline). Daemon and app wiring tracked under D6/D7 |
