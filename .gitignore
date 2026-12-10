@@ -1,13 +1,13 @@
-# --- Clean-room guard -------------------------------------------------------
-# The functional specification of the reference application, plus every piece
-# of extraction evidence, is kept in a separate private repository and must
-# never enter this one.
-/docs/symfonium-spec/
+# --- Private material -------------------------------------------------------
+# The functional specification, the audit trail and all extraction evidence
+# are kept in a separate private repository and must never enter this one.
+/docs/*-spec/
 /STATE.md
 /UNKNOWNS.md
 /PROMPT-*.md
 /scripts/evidence/
-/symfonium_extract/
+/*_extract/
+/*-extract/
 /evidence/
 **/raw/strings.xml
 schema_tables.txt
