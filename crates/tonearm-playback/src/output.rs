@@ -26,6 +26,8 @@ pub struct OutputShared {
     /// is only counted as an underrun when this is set.
     pub(crate) expecting: AtomicBool,
     pub(crate) failed: AtomicBool,
+    /// Times the output reopened its device after a failure.
+    pub(crate) reconnects: AtomicU64,
 }
 
 impl Default for OutputShared {
@@ -36,6 +38,7 @@ impl Default for OutputShared {
             frames_out: AtomicU64::new(0),
             expecting: AtomicBool::new(false),
             failed: AtomicBool::new(false),
+            reconnects: AtomicU64::new(0),
         }
     }
 }
@@ -284,97 +287,154 @@ mod device {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
+    use std::sync::mpsc;
 
-    /// The system's default output device (PipeWire/PulseAudio/ALSA on Linux, AAudio on Android).
+    /// The system's default output device (PipeWire/PulseAudio/ALSA on Linux,
+    /// AAudio on Android).
+    ///
+    /// A dedicated thread owns the stream. When the stream fails — the device
+    /// went away, Bluetooth headphones connected or disconnected and Android
+    /// disconnected the stream — the thread reopens the *current* default
+    /// device and resumes from the same ring buffer, so playback continues.
     pub struct CpalOutput {
-        device: cpal::Device,
-        config: cpal::SupportedStreamConfig,
-        stream: Option<cpal::Stream>,
+        name: String,
+        rate: u32,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
     }
 
     impl std::fmt::Debug for CpalOutput {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("CpalOutput")
-                .field("config", &self.config)
+                .field("name", &self.name)
+                .field("rate", &self.rate)
                 .finish_non_exhaustive()
         }
     }
 
+    fn default_device() -> Result<(cpal::Device, cpal::SupportedStreamConfig), OutputError> {
+        let device = cpal::default_host()
+            .default_output_device()
+            .ok_or(OutputError::NoDevice)?;
+        let config = device
+            .default_output_config()
+            .map_err(|e| OutputError::Device(e.to_string()))?;
+        Ok((device, config))
+    }
+
+    type SharedRing = Arc<Mutex<Consumer<f32>>>;
+
+    fn build<T>(
+        device: &cpal::Device,
+        channels: usize,
+        rate: u32,
+        ring: SharedRing,
+        shared: Arc<OutputShared>,
+    ) -> Result<cpal::Stream, OutputError>
+    where
+        T: SizedSample + FromSample<f32>,
+    {
+        let err_shared = shared.clone();
+        let mut st = FillState::new(rate);
+        let mut scratch = [0f32; 512 * CHANNELS];
+        let config = cpal::StreamConfig {
+            channels: channels as u16,
+            sample_rate: rate,
+            buffer_size: cpal::BufferSize::Default,
+        };
+        device
+            .build_output_stream::<T, _, _>(
+                config,
+                move |data: &mut [T], _| {
+                    // The ring is only contended while the output reconnects.
+                    let Ok(mut ring) = ring.try_lock() else {
+                        data.iter_mut().for_each(|s| *s = T::from_sample(0.0));
+                        return;
+                    };
+                    // Fixed-size pieces through a stack buffer: no allocation.
+                    let frames = data.len() / channels.max(1);
+                    let mut done = 0;
+                    while done < frames {
+                        let n = (frames - done).min(512);
+                        fill(&mut scratch[..n * CHANNELS], &mut ring, &shared, &mut st);
+                        for f in 0..n {
+                            let (l, r) = (scratch[f * 2], scratch[f * 2 + 1]);
+                            let out = &mut data[(done + f) * channels..(done + f + 1) * channels];
+                            match channels {
+                                1 => out[0] = T::from_sample(0.5 * (l + r)),
+                                _ => {
+                                    out[0] = T::from_sample(l);
+                                    out[1] = T::from_sample(r);
+                                    for o in &mut out[2..] {
+                                        *o = T::from_sample(0.0);
+                                    }
+                                }
+                            }
+                        }
+                        done += n;
+                    }
+                },
+                move |e| {
+                    tracing::warn!(error = %e, "output stream error");
+                    err_shared.failed.store(true, Ordering::Relaxed);
+                },
+                None,
+            )
+            .map_err(|e| OutputError::Device(e.to_string()))
+    }
+
+    /// Opens the current default device at `rate` and starts it.
+    fn open_stream(
+        rate: u32,
+        ring: &SharedRing,
+        shared: &Arc<OutputShared>,
+    ) -> Result<(cpal::Stream, String), OutputError> {
+        let (device, config) = default_device()?;
+        let channels = usize::from(config.channels()).max(1);
+        let (r, s) = (ring.clone(), shared.clone());
+        let stream = match config.sample_format() {
+            SampleFormat::F32 => build::<f32>(&device, channels, rate, r, s)?,
+            SampleFormat::I16 => build::<i16>(&device, channels, rate, r, s)?,
+            SampleFormat::I32 => build::<i32>(&device, channels, rate, r, s)?,
+            SampleFormat::U16 => build::<u16>(&device, channels, rate, r, s)?,
+            other => {
+                return Err(OutputError::Device(format!(
+                    "unsupported sample format {other:?}"
+                )));
+            }
+        };
+        stream
+            .play()
+            .map_err(|e| OutputError::Device(e.to_string()))?;
+        let name = device
+            .description()
+            .map(|d| d.to_string())
+            .unwrap_or_else(|_| "unknown".into());
+        Ok((stream, name))
+    }
+
     impl CpalOutput {
         pub fn open_default() -> Result<Self, OutputError> {
-            let host = cpal::default_host();
-            let device = host.default_output_device().ok_or(OutputError::NoDevice)?;
-            let config = device
-                .default_output_config()
-                .map_err(|e| OutputError::Device(e.to_string()))?;
+            let (device, config) = default_device()?;
             Ok(CpalOutput {
-                device,
-                config,
-                stream: None,
+                name: device
+                    .description()
+                    .map(|d| d.to_string())
+                    .unwrap_or_else(|_| "unknown".into()),
+                rate: config.sample_rate(),
+                stop: Arc::default(),
+                thread: None,
             })
         }
 
         pub fn device_name(&self) -> String {
-            self.device
-                .description()
-                .map(|d| d.to_string())
-                .unwrap_or_else(|_| "unknown".into())
-        }
-
-        fn build<T>(
-            &self,
-            mut ring: Consumer<f32>,
-            shared: Arc<OutputShared>,
-        ) -> Result<cpal::Stream, OutputError>
-        where
-            T: SizedSample + FromSample<f32>,
-        {
-            let channels = usize::from(self.config.channels());
-            let rate = self.config.sample_rate();
-            let err_shared = shared.clone();
-            let mut st = FillState::new(rate);
-            let mut scratch = [0f32; 512 * CHANNELS];
-            self.device
-                .build_output_stream::<T, _, _>(
-                    self.config.config(),
-                    move |data: &mut [T], _| {
-                        // Process in fixed-size pieces through a stack buffer: no allocation.
-                        let frames = data.len() / channels.max(1);
-                        let mut done = 0;
-                        while done < frames {
-                            let n = (frames - done).min(512);
-                            fill(&mut scratch[..n * CHANNELS], &mut ring, &shared, &mut st);
-                            for f in 0..n {
-                                let (l, r) = (scratch[f * 2], scratch[f * 2 + 1]);
-                                let out =
-                                    &mut data[(done + f) * channels..(done + f + 1) * channels];
-                                match channels {
-                                    1 => out[0] = T::from_sample(0.5 * (l + r)),
-                                    _ => {
-                                        out[0] = T::from_sample(l);
-                                        out[1] = T::from_sample(r);
-                                        for o in &mut out[2..] {
-                                            *o = T::from_sample(0.0);
-                                        }
-                                    }
-                                }
-                            }
-                            done += n;
-                        }
-                    },
-                    move |e| {
-                        tracing::warn!(error = %e, "output stream error");
-                        err_shared.failed.store(true, Ordering::Relaxed);
-                    },
-                    None,
-                )
-                .map_err(|e| OutputError::Device(e.to_string()))
+            self.name.clone()
         }
     }
 
     impl Output for CpalOutput {
         fn sample_rate(&self) -> u32 {
-            self.config.sample_rate()
+            self.rate
         }
 
         fn start(
@@ -382,26 +442,68 @@ mod device {
             ring: Consumer<f32>,
             shared: Arc<OutputShared>,
         ) -> Result<(), OutputError> {
-            let stream = match self.config.sample_format() {
-                SampleFormat::F32 => self.build::<f32>(ring, shared)?,
-                SampleFormat::I16 => self.build::<i16>(ring, shared)?,
-                SampleFormat::I32 => self.build::<i32>(ring, shared)?,
-                SampleFormat::U16 => self.build::<u16>(ring, shared)?,
-                other => {
-                    return Err(OutputError::Device(format!(
-                        "unsupported sample format {other:?}"
-                    )));
-                }
-            };
-            stream
-                .play()
+            let ring: SharedRing = Arc::new(Mutex::new(ring));
+            let rate = self.rate;
+            let stop = self.stop.clone();
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let thread = std::thread::Builder::new()
+                .name("tonearm-output".into())
+                .spawn(move || {
+                    // The stream lives on this thread (cpal streams are not Send everywhere).
+                    let mut stream = match open_stream(rate, &ring, &shared) {
+                        Ok((s, _)) => {
+                            let _ = ready_tx.send(Ok(()));
+                            Some(s)
+                        }
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e));
+                            return;
+                        }
+                    };
+                    let mut retry = Duration::from_millis(100);
+                    while !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(100));
+                        if !shared.failed.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        // Reconnect to whatever the default output is now.
+                        drop(stream.take());
+                        std::thread::sleep(retry);
+                        match open_stream(rate, &ring, &shared) {
+                            Ok((s, name)) => {
+                                tracing::info!(device = %name, "audio output reconnected");
+                                shared.failed.store(false, Ordering::Relaxed);
+                                shared.reconnects.fetch_add(1, Ordering::Relaxed);
+                                stream = Some(s);
+                                retry = Duration::from_millis(100);
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "audio output still unavailable");
+                                retry = (retry * 2).min(Duration::from_secs(2));
+                            }
+                        }
+                    }
+                    drop(stream);
+                })
                 .map_err(|e| OutputError::Device(e.to_string()))?;
-            self.stream = Some(stream);
-            Ok(())
+            match ready_rx.recv() {
+                Ok(Ok(())) => {
+                    self.thread = Some(thread);
+                    Ok(())
+                }
+                Ok(Err(e)) => {
+                    let _ = thread.join();
+                    Err(e)
+                }
+                Err(_) => Err(OutputError::Device("output thread exited".into())),
+            }
         }
 
         fn stop(&mut self) {
-            self.stream = None;
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
         }
     }
 }

@@ -130,6 +130,8 @@ enum Ctl {
 pub struct Stats {
     pub underruns: u64,
     pub frames_out: u64,
+    /// Times the output reopened its device (e.g. headphones connected).
+    pub output_reconnects: u64,
 }
 
 /// A running playback engine.
@@ -350,6 +352,7 @@ impl Engine {
         Stats {
             underruns: self.output_shared.underruns.load(Ordering::Relaxed),
             frames_out: self.output_shared.frames_out.load(Ordering::Relaxed),
+            output_reconnects: self.output_shared.reconnects.load(Ordering::Relaxed),
         }
     }
 
