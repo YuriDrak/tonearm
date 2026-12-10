@@ -11,7 +11,7 @@ Maps every feature in the spec (`docs/symfonium-spec/`) and in `PROTOCOL.md` to 
 
 Feature IDs come from each area's feature index. Areas without one (01, 02, 14, 16) use section-based IDs defined here.
 
-Last updated: 2026-12-09, after slice 2.
+Last updated: 2026-12-10, slice 3 (playback engine) in progress.
 
 ## Summary
 
@@ -19,10 +19,10 @@ Last updated: 2026-12-09, after slice 2.
 |---|---|
 | verified | 0 |
 | done | 7 |
-| partial | 17 |
-| not started | 130 |
+| partial | 22 |
+| not started | 125 |
 
-Done features so far: the remote protocol (R1–R7). Partial features are the storage and query foundations from slice 1.
+Done features so far: the remote protocol (R1–R7). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
 ---
 
@@ -65,17 +65,17 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 
 | ID | Feature | Slice | Status | Notes |
 |---|---|---|---|---|
-| F3.1 | Playback engine and source resolution | 3 | not started | |
+| F3.1 | Playback engine and source resolution | 3 | partial | Engine done (`tonearm-playback`): 2 decoder slots, ≈3 s pre-buffer, wait-free render thread, `MediaOpener` trait with local `FileOpener`, events for start/end/duration/errors/need-next. Source resolution policy (offline → cache → stream) waits for slices 4 and 8 |
 | F3.2 | Queue model, operations, multiple queues | 4 | not started | |
-| F3.3 | Output routing, USB DAC, DSD, bit-perfect | 3 | not started | USB-exclusive and native DSD are post-v1 (ARCHITECTURE §1) |
+| F3.3 | Output routing, USB DAC, DSD, bit-perfect | 3 | partial | Default device via cpal (PipeWire/Pulse/ALSA on Linux, AAudio on Android; arm64 build checked); engine renders at the device rate, resampling once (rubato). Pass-through at native rate is bit-exact (capture tests). Device selection, routing changes and USB DAC pending |
 | F3.4 | DSP, equalizer, AutoEQ, ReplayGain | 9 | not started | See A16 |
-| F3.5 | Fades, crossfade, smart fades, gapless | 3, 9 | not started | |
+| F3.5 | Fades, crossfade, smart fades, gapless | 3, 9 | partial | Sample-exact gapless splice; crossfade with curves where both fades end together; no crossfade into items that disallow it (sequential albums); mix-only via the Flat curve; short fades on start/pause/resume/seek. Missing: fade-out before stop/skip/seek, smart fades (waveform analysis) |
 | F3.6 | Speed/pitch, chapters, audiobooks | 3 | not started | |
 | F3.7 | Media session, notification, headset, audio focus | 5, 6 | not started | MPRIS on Linux, Media3 on Android |
 | F3.8 | Renderers and casting | 10 | not started | See A15 |
 | F3.9 | Now Playing UI and sleep timer | 5, 6 | not started | |
-| F3.10 | History, resume, user-data sync | 1, 3 | partial | History events, counters, resume point storage done; threshold logic in slice 3 |
-| F3.11 | Reliability and error recovery | 3 | not started | |
+| F3.10 | History, resume, user-data sync | 1, 3 | partial | History events, counters, resume point storage done; the engine reports `listened_ms` per item (seeked-over audio excluded) for the play/skip thresholds, which slice 4 applies |
+| F3.11 | Reliability and error recovery | 3 | partial | Open/decode errors become `Error` + `TrackEnded(Error)` events; corrupt packets are skipped; underruns counted only while audio flows; device failure flagged. Retry and skip-on-error policy pending (app, slice 4) |
 
 ## A04 — Playlists and mixes (slice 4)
 
@@ -228,16 +228,16 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 
 ## A16 — Audio processing (slice 9)
 
-| ID | Feature | Slice | Status |
-|---|---|---|---|
+| ID | Feature | Slice | Status | Notes |
+|---|---|---|---|---|
 | A16.1 | Per-output profiles and bypass | 9 | not started |
 | A16.2 | ReplayGain and normalisation | 9 | not started |
 | A16.3 | Preamp, graphic EQ, parametric EQ, AutoEQ import | 9 | not started |
 | A16.4 | Compressor, limiter, expander, gate | 9 | not started |
 | A16.5 | Bass boost, virtualizer, crossfeed, mono, volume boost | 9 | not started |
 | A16.6 | Skip silence | 9 | not started |
-| A16.7 | Transitions: fades, crossfade curves, smart fades | 3, 9 | not started |
-| A16.8 | Output format stage (max rate, fixed format, resampling) | 3 | not started |
+| A16.7 | Transitions: fades, crossfade curves, smart fades | 3, 9 | partial | Curves (Linear, Smooth/equal-power, Bungee, Flat, Disabled), crossfade and transport fades in the render thread (slice 3); smart fades pending |
+| A16.8 | Output format stage (max rate, fixed format, resampling) | 3 | partial | Resampling to the device rate done; max-rate and fixed-format settings pending |
 | A16.9 | Speed and pitch | 3 | not started |
 
 ## R — Remote control (PROTOCOL.md; new feature, not in the reference app)

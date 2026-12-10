@@ -23,6 +23,8 @@ pub struct Audio {
     pub channels: u16,
     pub frames: u32,
     pub freq_hz: f64,
+    /// First frame index of the sine, so a second file can continue the first seamlessly.
+    pub start_frame: u32,
 }
 
 impl Audio {
@@ -32,14 +34,20 @@ impl Audio {
             channels: 2,
             frames: (44_100.0 * seconds) as u32,
             freq_hz: 440.0,
+            start_frame: 0,
         }
+    }
+
+    /// Same signal with an exact length in frames.
+    pub fn with_frames(self, frames: u32) -> Self {
+        Audio { frames, ..self }
     }
 
     /// Interleaved 16-bit samples of a sine at −12 dBFS.
     pub fn samples(&self) -> Vec<i16> {
         let amp = 0.25 * f64::from(i16::MAX);
         let mut v = Vec::with_capacity(self.frames as usize * self.channels as usize);
-        for n in 0..self.frames {
+        for n in self.start_frame..self.start_frame + self.frames {
             let s = (amp
                 * (2.0 * PI * self.freq_hz * f64::from(n) / f64::from(self.sample_rate)).sin())
                 as i16;
@@ -258,6 +266,21 @@ pub fn set_mtime(path: &Path, t: SystemTime) -> io::Result<()> {
 pub fn touch_later(path: &Path, secs: u64) -> io::Result<()> {
     let m = std::fs::metadata(path)?.modified()?;
     set_mtime(path, m + Duration::from_secs(secs))
+}
+
+/// Writes `a` as FLAC or WAV (by extension) at `path`, creating directories.
+pub fn write_audio(path: &Path, a: &Audio) -> io::Result<()> {
+    std::fs::create_dir_all(path.parent().expect("has parent"))?;
+    if path.extension().is_some_and(|e| e == "wav") {
+        write_wav(path, a)
+    } else {
+        write_flac(path, a)
+    }
+}
+
+/// Converts the generated 16-bit samples to the engine's `f32` scale.
+pub fn as_f32(samples: &[i16]) -> Vec<f32> {
+    samples.iter().map(|s| f32::from(*s) / 32_768.0).collect()
 }
 
 /// Writes a tagged FLAC (default) or WAV at `root/rel`, creating directories.

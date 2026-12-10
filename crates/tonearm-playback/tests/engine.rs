@@ -1,0 +1,443 @@
+//! Engine integration tests (slice 3 exit criteria, ARCHITECTURE.md §16):
+//! sample-exact gapless splice, crossfade shape, start offsets, errors and
+//! real-time ("null sink") timing.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tonearm_playback::output::{CaptureMode, CaptureOutput};
+use tonearm_playback::{
+    Curve, EndReason, Engine, EngineConfig, Event, FileOpener, PlayItem, PlayState, Transitions,
+};
+use tonearm_testkit::{Audio, as_f32, write_audio};
+
+const RATE: u32 = 44_100;
+
+fn no_fades() -> Transitions {
+    Transitions {
+        transport_fade_ms: 0,
+        ..Transitions::default()
+    }
+}
+
+fn start(
+    mode: CaptureMode,
+    rate: u32,
+    tr: Transitions,
+) -> (Engine, Receiver<Event>, Arc<Mutex<Vec<f32>>>) {
+    let out = CaptureOutput::new(rate, mode);
+    let rec = out.recording();
+    let cfg = EngineConfig {
+        transitions: tr,
+        ..EngineConfig::default()
+    };
+    let (e, rx) = Engine::start(Box::new(out), Arc::new(FileOpener), cfg).expect("engine starts");
+    (e, rx, rec)
+}
+
+fn fixture(dir: &Path, name: &str, a: &Audio) -> PathBuf {
+    let p = dir.join(name);
+    write_audio(&p, a).unwrap();
+    p
+}
+
+/// Collects events until `done` matches one (inclusive) or the timeout expires.
+fn until(rx: &Receiver<Event>, timeout: Duration, done: impl Fn(&Event) -> bool) -> Vec<Event> {
+    let end = Instant::now() + timeout;
+    let mut seen = Vec::new();
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(e) => {
+                let stop = done(&e);
+                seen.push(e);
+                if stop {
+                    return seen;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    panic!("timed out; events so far: {seen:?}");
+}
+
+/// Waits until the capture holds `frames` frames.
+fn wait_recorded(rec: &Mutex<Vec<f32>>, frames: usize) -> Vec<f32> {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let len = rec.lock().unwrap().len();
+        if len >= frames * 2 || Instant::now() > end {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rec.lock().unwrap().clone()
+}
+
+fn is_stopped(e: &Event) -> bool {
+    matches!(e, Event::State(PlayState::Stopped))
+}
+
+#[test]
+fn gapless_splice_is_sample_exact() {
+    let dir = tempfile::tempdir().unwrap();
+    // One continuous sine split across two files of odd lengths (not multiples
+    // of any block or chunk size), so any dropped or duplicated frame shows.
+    let a = Audio::secs(1.0).with_frames(44_101);
+    let b = Audio {
+        start_frame: a.frames,
+        ..Audio::secs(1.0).with_frames(30_007)
+    };
+    let pa = fixture(dir.path(), "a.flac", &a);
+    let pb = fixture(dir.path(), "b.wav", &b);
+    let mut want = as_f32(&a.samples());
+    want.extend(as_f32(&b.samples()));
+
+    let (e, rx, rec) = start(CaptureMode::Exact, RATE, no_fades());
+    e.load(PlayItem::file(1, &pa), 0, true);
+    e.set_next(Some(PlayItem::file(2, &pb)));
+    let events = until(&rx, Duration::from_secs(10), is_stopped);
+    let got = wait_recorded(&rec, want.len() / 2);
+    e.shutdown();
+
+    assert_eq!(
+        got.len(),
+        want.len(),
+        "no frame lost or added at the splice"
+    );
+    assert!(got == want, "splice must be bit-exact");
+
+    let ended: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TrackEnded {
+                key,
+                listened_ms,
+                reason,
+            } => Some((*key, *listened_ms, *reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ended,
+        vec![
+            (1, 1_000, EndReason::Finished),
+            (2, 680, EndReason::Finished)
+        ]
+    );
+    let started: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TrackStarted { key } => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, vec![1, 2]);
+    assert!(events.contains(&Event::NeedNext { after: 2 }));
+}
+
+#[test]
+fn crossfade_overlaps_with_the_configured_curves() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Audio::secs(1.0);
+    let b = Audio {
+        freq_hz: 660.0,
+        ..Audio::secs(1.0)
+    };
+    let pa = fixture(dir.path(), "a.flac", &a);
+    let pb = fixture(dir.path(), "b.flac", &b);
+    let (sa, sb) = (as_f32(&a.samples()), as_f32(&b.samples()));
+    let fade = 250u32;
+    let f = (fade * RATE / 1000) as usize;
+    let tr = Transitions {
+        crossfade: true,
+        fade_in_ms: fade,
+        fade_out_ms: fade,
+        in_curve: Curve::Linear,
+        out_curve: Curve::Linear,
+        transport_fade_ms: 0,
+    };
+
+    let (e, rx, rec) = start(CaptureMode::Exact, RATE, tr);
+    e.load(PlayItem::file(1, &pa), 0, true);
+    e.set_next(Some(PlayItem::file(2, &pb)));
+    until(&rx, Duration::from_secs(10), is_stopped);
+    let total = sa.len() / 2 + sb.len() / 2 - f;
+    let got = wait_recorded(&rec, total);
+    e.shutdown();
+
+    assert_eq!(
+        got.len() / 2,
+        total,
+        "tracks overlap by exactly the fade length"
+    );
+    let la = sa.len() / 2;
+    // Before the fade: track A untouched.
+    assert_eq!(&got[..(la - f) * 2], &sa[..(la - f) * 2]);
+    // During the fade: A × (1 − t) + B × t, both fades ending together.
+    for k in 0..f {
+        let t = k as f32 / f as f32;
+        for c in 0..2 {
+            let want = sa[(la - f + k) * 2 + c] * (1.0 - t) + sb[k * 2 + c] * t;
+            let have = got[(la - f + k) * 2 + c];
+            assert!(
+                (want - have).abs() < 1e-5,
+                "frame {k} ch {c}: {have} vs {want}"
+            );
+        }
+    }
+    // After the fade: track B untouched.
+    assert_eq!(&got[la * 2..], &sb[f * 2..]);
+}
+
+#[test]
+fn crossfade_is_skipped_when_the_next_item_disallows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Audio::secs(0.5);
+    let pa = fixture(dir.path(), "a.flac", &a);
+    let pb = fixture(dir.path(), "b.flac", &a);
+    let tr = Transitions {
+        crossfade: true,
+        fade_in_ms: 200,
+        fade_out_ms: 200,
+        transport_fade_ms: 0,
+        ..Transitions::default()
+    };
+    let (e, rx, rec) = start(CaptureMode::Exact, RATE, tr);
+    e.load(PlayItem::file(1, &pa), 0, true);
+    // Sequential album playback: gapless, no overlap (A03 §6).
+    e.set_next(Some(PlayItem {
+        allow_crossfade: false,
+        ..PlayItem::file(2, &pb)
+    }));
+    until(&rx, Duration::from_secs(10), is_stopped);
+    let got = wait_recorded(&rec, 2 * a.frames as usize);
+    e.shutdown();
+    assert_eq!(got.len() / 2, 2 * a.frames as usize);
+}
+
+#[test]
+fn start_offset_and_listened_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Audio::secs(2.0);
+    let p = fixture(dir.path(), "a.flac", &a);
+    let want = as_f32(&a.samples());
+    let (e, rx, rec) = start(CaptureMode::Exact, RATE, no_fades());
+    e.load(PlayItem::file(7, &p), 1_500, true);
+    let events = until(&rx, Duration::from_secs(10), is_stopped);
+    let skip = (1_500 * RATE / 1000) as usize;
+    let got = wait_recorded(&rec, a.frames as usize - skip);
+    e.shutdown();
+    assert_eq!(&got[..], &want[skip * 2..]);
+    assert!(events.contains(&Event::Duration {
+        key: 7,
+        duration_ms: Some(2_000)
+    }));
+    assert!(events.contains(&Event::TrackEnded {
+        key: 7,
+        listened_ms: 500,
+        reason: EndReason::Finished
+    }));
+}
+
+#[test]
+fn engine_resamples_to_the_device_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Audio::secs(1.0);
+    let p = fixture(dir.path(), "a.flac", &a);
+    let (e, rx, rec) = start(CaptureMode::Exact, 48_000, no_fades());
+    assert_eq!(e.sample_rate(), 48_000);
+    e.load(PlayItem::file(1, &p), 0, true);
+    until(&rx, Duration::from_secs(10), is_stopped);
+    let got = wait_recorded(&rec, 48_000);
+    e.shutdown();
+    assert_eq!(got.len() / 2, 48_000);
+}
+
+#[test]
+fn unreadable_media_reports_an_error_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.flac");
+    std::fs::write(&bad, b"not audio at all").unwrap();
+    let (e, rx, _) = start(CaptureMode::Exact, RATE, no_fades());
+    e.load(PlayItem::file(3, &bad), 0, true);
+    let events = until(&rx, Duration::from_secs(10), is_stopped);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Error { key: 3, .. }))
+    );
+    assert!(!events.contains(&Event::TrackStarted { key: 3 }));
+    assert!(events.contains(&Event::TrackEnded {
+        key: 3,
+        listened_ms: 0,
+        reason: EndReason::Error
+    }));
+    assert_eq!(e.state(), PlayState::Stopped);
+
+    // A missing file behaves the same; the engine stays usable afterwards.
+    e.load(PlayItem::file(4, &dir.path().join("missing.flac")), 0, true);
+    let events = until(&rx, Duration::from_secs(10), is_stopped);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Error { key: 4, .. }))
+    );
+    e.shutdown();
+}
+
+/// Null-sink timing: a device-like output pulling on a real-time clock.
+#[test]
+fn realtime_output_plays_in_real_time_without_underruns() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Audio::secs(1.0);
+    let p = fixture(dir.path(), "a.flac", &a);
+    let (e, rx, _) = start(
+        CaptureMode::Realtime { period: 512 },
+        RATE,
+        Transitions::default(),
+    );
+    let t0 = Instant::now();
+    e.load(PlayItem::file(1, &p), 0, true);
+    until(&rx, Duration::from_secs(5), |e| {
+        matches!(e, Event::TrackStarted { .. })
+    });
+
+    // Position advances with the wall clock while playing.
+    std::thread::sleep(Duration::from_millis(400));
+    let (key, pos) = e.position().expect("playing");
+    assert_eq!(key, 1);
+    let elapsed = t0.elapsed().as_millis() as u64;
+    assert!(
+        pos <= elapsed && pos + 250 >= elapsed,
+        "position {pos} ms vs elapsed {elapsed} ms"
+    );
+
+    until(&rx, Duration::from_secs(5), is_stopped);
+    let took = t0.elapsed();
+    assert!(
+        took >= Duration::from_millis(950) && took < Duration::from_millis(1_600),
+        "1 s of audio took {took:?}"
+    );
+    let stats = e.stats();
+    assert_eq!(stats.underruns, 0, "{stats:?}");
+    assert!(stats.frames_out >= u64::from(a.frames));
+    e.shutdown();
+}
+
+#[test]
+fn pause_resume_and_seek() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Audio::secs(3.0);
+    let p = fixture(dir.path(), "a.flac", &a);
+    let (e, rx, rec) = start(
+        CaptureMode::Realtime { period: 256 },
+        RATE,
+        Transitions::default(),
+    );
+    e.load(PlayItem::file(1, &p), 0, true);
+    until(&rx, Duration::from_secs(5), |e| {
+        matches!(e, Event::TrackStarted { .. })
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    e.pause();
+    until(&rx, Duration::from_secs(2), |e| {
+        matches!(e, Event::State(PlayState::Paused))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let (_, paused_at) = e.position().unwrap();
+    let len = rec.lock().unwrap().len();
+    std::thread::sleep(Duration::from_millis(200));
+    let (_, still) = e.position().unwrap();
+    assert_eq!(paused_at, still, "position frozen while paused");
+    // The device keeps pulling silence while paused.
+    let tail: Vec<f32> = rec.lock().unwrap()[len..].to_vec();
+    assert!(!tail.is_empty() && tail.iter().all(|s| *s == 0.0));
+
+    // Seek while paused, then resume: only the last 500 ms remain.
+    e.seek(2_500);
+    e.play();
+    let t = Instant::now();
+    let events = until(&rx, Duration::from_secs(5), is_stopped);
+    assert!(
+        t.elapsed() < Duration::from_millis(1_000),
+        "resumed from the seek point"
+    );
+    let listened = events.iter().find_map(|e| match e {
+        Event::TrackEnded {
+            key: 1,
+            listened_ms,
+            ..
+        } => Some(*listened_ms),
+        _ => None,
+    });
+    let listened = listened.expect("track ended");
+    assert!(
+        (700..=1_000).contains(&listened),
+        "listened {listened} ms (seeked-over audio excluded)"
+    );
+    assert!(
+        paused_at >= 250,
+        "played ~300 ms before pausing, position {paused_at}"
+    );
+    e.shutdown();
+}
+
+#[test]
+fn stop_and_reload_while_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Audio::secs(5.0);
+    let pa = fixture(dir.path(), "a.flac", &a);
+    let pb = fixture(dir.path(), "b.flac", &Audio::secs(0.3));
+    let (e, rx, _) = start(
+        CaptureMode::Realtime { period: 256 },
+        RATE,
+        Transitions::default(),
+    );
+    e.load(PlayItem::file(1, &pa), 0, true);
+    until(&rx, Duration::from_secs(5), |e| {
+        matches!(e, Event::TrackStarted { key: 1 })
+    });
+    std::thread::sleep(Duration::from_millis(150));
+
+    // Manual skip: the old item ends as Skipped, the new one plays to its end.
+    e.load(PlayItem::file(2, &pb), 0, true);
+    let events = until(&rx, Duration::from_secs(5), is_stopped);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::TrackEnded {
+            key: 1,
+            reason: EndReason::Skipped,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::TrackEnded {
+            key: 2,
+            reason: EndReason::Finished,
+            ..
+        }
+    )));
+
+    e.load(PlayItem::file(3, &pa), 0, true);
+    until(&rx, Duration::from_secs(5), |e| {
+        matches!(e, Event::TrackStarted { key: 3 })
+    });
+    e.stop();
+    let events = until(&rx, Duration::from_secs(5), |e| {
+        matches!(e, Event::TrackEnded { .. })
+    });
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::TrackEnded {
+            key: 3,
+            reason: EndReason::Stopped,
+            ..
+        }
+    )));
+    assert_eq!(e.state(), PlayState::Stopped);
+    assert!(e.position().is_none());
+    e.shutdown();
+}
