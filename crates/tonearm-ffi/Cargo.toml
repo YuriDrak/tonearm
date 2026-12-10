@@ -26,7 +26,8 @@ tonearm-playback = { path = "../tonearm-playback" }
 uniffi = "0.33"
 tonearm-remote = { path = "../tonearm-remote" }
 tokio = { version = "1.54", features = ["sync"] }
-tracing = "0.1"
+# `log` makes tracing events (used by the whole core) reach android_logger.
+tracing = { version = "0.1", features = ["log"] }
 serde_json = "1"
 thiserror = "2"
 
@@ -35,7 +36,6 @@ jni-sys = "0.3"
 ndk-context = "0.1"
 android_logger = "0.15"
 log = "0.4"
-tracing-log = "0.2"
 
 [lints.rust]
 # One JNI entry point needs raw pointers; everything else is safe code.

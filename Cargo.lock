@@ -7545,7 +7545,6 @@ dependencies = [
  "tonearm-remote",
  "tonearm-testkit",
  "tracing",
- "tracing-log",
  "uniffi",
 ]
 

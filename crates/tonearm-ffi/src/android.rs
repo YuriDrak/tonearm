@@ -49,7 +49,6 @@ pub fn init_logging() {
                 .with_max_level(log::LevelFilter::Info)
                 .with_tag("tonearm"),
         );
-        // `tracing` events (the core logs with tracing) are forwarded to `log`.
-        let _ = tracing_log::LogTracer::init();
+        // tracing's `log` feature forwards the core's events to this logger.
     });
 }

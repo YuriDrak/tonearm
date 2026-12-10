@@ -325,5 +325,4 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | Local sync | Identity is the absolute path; moving the library folder re-adds tracks and loses user data | Path-independent identity (content hash or relative path per root) before the Android slice |
 | Sources | Owner's Navidrome (Orange Pi, Docker) serves files at ~0.2-0.3 MB/s in total (disk 95 MB/s, SSH 3.2 MB/s), so first audio of a FLAC takes ~2.3 s; later tracks are prepared during playback | Owner: check the Docker port proxy / network path on the Pi. App: offer Opus transcoding for slow links in the source settings |
 | Android | The AAudio stream is opened at app start and runs (silence) while idle: battery cost | Open/close the output with playback (engine output lifecycle) |
-| Android | Rust `tracing` lines do not reach logcat yet (android_logger set up, tracing→log bridge not effective) | Use a tracing subscriber that writes to logcat |
 | Library | Ingest repeats album/artist lookups per track (≈160 µs/track release) | Batch-level cache when 100k-track budgets are measured |
