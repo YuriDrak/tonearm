@@ -207,7 +207,7 @@ Rules:
 | Decoding | **symphonia** 0.6 (default) + **libopus** (via `opus` crate) + **FFmpeg** (`ffmpeg-next`, feature `ffmpeg`) for APE, MPC, WMA, TTA, WavPack, DSD→PCM | symphonia is pure Rust and cross-compiles trivially, covering MP3/AAC/ALAC/FLAC/Vorbis/PCM in MP4/MKV/Ogg/WAV/AIFF/CAF. It lacks Opus and the exotic formats the spec requires (A03 §2, transcoding-engine doc) | FFmpeg-only (large and LGPL linking obligations everywhere), GStreamer (heavy on Android) |
 | Audio output | **cpal** 0.18 (`pipewire` feature on Linux; AAudio on Android) | One API for both targets. AAudio on Android gives low-latency/power-saving modes. The PipeWire backend gives per-app volume and device routing on Linux. | oboe crate (stale, C++ build), raw AAudio (no Linux reuse) |
 | Resampling | **rubato** 5 | High-quality sinc + FFT resamplers, RT-safe after setup | libsamplerate FFI |
-| Time-stretch / pitch | **signalsmith-stretch** (MIT) | Good quality, permissive licence | Rubber Band (GPL/commercial) |
+| Time-stretch / pitch | Our own WSOLA in `tonearm-dsp` (was: signalsmith-stretch) | No dependency, real-time safe, good for speech and music at 0.5–3× | signalsmith-stretch (MIT), Rubber Band (GPL/commercial) |
 | RT ring buffers | **rtrb** | Wait-free SPSC, designed for audio | crossbeam channels (allocate) |
 | FFT (waveform, smart fades, AutoEQ preview) | **realfft** | Fast, pure Rust | — |
 | mDNS | **mdns-sd** 0.22 | No runtime dependency; works on Android with the multicast lock | libmdns, avahi FFI (Linux only) |
@@ -334,15 +334,15 @@ flowchart LR
   end
   subgraph rnd[Render thread<br/>elevated priority, no alloc]
     mix[Transition mixer<br/>gapless splice / crossfade]
-    ts[Speed / pitch<br/>signalsmith]
-    chain[DSP chain<br/>RG, preamp, EQ, dynamics,<br/>crossfeed, mono, boost]
+    ts[Skip silence, then<br/>speed / pitch (WSOLA)]
+    chain[DSP chain<br/>preamp, EQ, dynamics,<br/>spatial, boost, limiter]
   end
   subgraph cb[Device callback<br/>RT thread owned by cpal]
     out[Copy + volume ramp<br/>+ underrun fill]
   end
   open -->|bytes| d1 --> rs -->|PCM f32<br/>rtrb ~5 s| mix --> ts --> chain -->|rtrb 100-250 ms| out
   ctrl[Engine controller<br/>tokio task] -.commands via rtrb.-> mix
-  ctrl -.parameter snapshots<br/>triple buffer.-> chain
+  ctrl -.compiled plans<br/>bounded channel.-> chain
   out -.position / underruns<br/>atomics.-> ctrl
 ```
 
@@ -354,7 +354,7 @@ flowchart LR
 ### 7.2 Real-time rules
 
 - The device callback and render thread do **no allocation, locking, logging, I/O or syscalls** except wait-free ring-buffer access. Enforced in debug/test builds with an allocation guard (`assert_no_alloc`) around `process()`.
-- Parameter changes are sent as complete immutable snapshots through a triple buffer and swapped atomically. Gains are smoothed over 10–20 ms to avoid clicks.
+- Parameter changes are sent as complete compiled plans through a bounded channel (`try_send`/`try_recv` only) and swapped on the render thread; old plans go back to the control side to be freed. Gains and coefficients glide over 20 ms to avoid clicks (§8).
 - Render thread priority: Linux `SCHED_FIFO` via rtkit when available, otherwise nice −11. Android `THREAD_PRIORITY_URGENT_AUDIO`, set through the shim; the cpal AAudio callback thread is already RT.
 - Underruns are counted (atomic) and reported in diagnostics, never logged from the callback.
 
@@ -404,10 +404,46 @@ sequenceDiagram
 
 ## 8. DSP (`tonearm-dsp`)
 
-- Every stage implements `trait Processor { fn configure(&mut self, fmt: Format, p: &Params); fn process(&mut self, buf: &mut AudioBuf); fn latency(&self) -> usize; fn is_neutral(&self) -> bool }`. `configure` may allocate. `process` may not.
-- Chain order (our decision, from A16 §3): ReplayGain → preamp/L-R gain → AutoEQ/graphic EQ/PEQ (cascaded RBJ biquads, f64 state) → compressor/expander/gate → limiter (look-ahead, true-peak optional) → bass boost (low shelf) → virtualizer/crossfeed (Bauer-style for crossfeed) → mono → boost (soft-clip). Speed/pitch sits before the chain in the render thread.
-- Profiles are serialised as versioned JSON in our own format. AutoEQ `GraphicEQ.txt` import is supported (public format).
-- One engine on both platforms: we do **not** use Android `audiofx` effects (A16 §1). Behaviour is therefore identical across devices and OEM effect bugs cannot affect it.
+`tonearm-dsp` is std-only, `f32` in / `f64` filter state, any channel count (up to 8) and rate. Its parameters are `DspConfig` (`config.rs`): every field has a range, a neutral default and validation, and a fresh profile is bit-perfect. With the `serde` feature a profile is versioned JSON (`version: 1`, missing fields take defaults).
+
+**Signal order** (our decision, UNKNOWNS DSP-02):
+
+| # | Stage | Where | Notes |
+|---|---|---|---|
+| 1 | ReplayGain | per voice, before the mix (`PlayItem.gain_mb`) | Track/album/auto/prefer modes, preamp, fallback, peak protection; RG2 (−18 LUFS) or R128 (−23 LUFS) reference. Per voice so a crossfade mixes two already-levelled tracks |
+| 2 | Skip silence | render thread, before speed | Gapless-safe: only drops frames inside a voice, never at a splice |
+| 3 | Speed / pitch | render thread | WSOLA (24 ms Hann frames, 12 ms hop, ±6 ms search) + cubic resampling for pitch; bypassed (bit-exact) at 1.0×/0 st |
+| 4 | Preamp | chain | Linked or per channel; "auto" subtracts the EQ's highest boost |
+| 5 | EQ | chain | Graphic (5/10/15/31 ISO bands or custom), parametric (≤ 20 RBJ filters), bass boost (90 Hz shelf), bass/treble shelves (150 Hz / 6 kHz), all one cascade of TDF-II biquads |
+| 6 | Dynamics | chain | Compressor, expander, gate: stereo-linked peak detector, soft knee, attack/release in the dB domain |
+| 7 | Spatial | chain | Crossfeed (Bauer/Linkwitz-style: `L' = L + k·LP(R−L)`, exact on mono), virtualizer (binaural / transaural), M/S width, mono, balance |
+| 8 | Volume boost | chain | Up to +15 dB with a tanh soft knee above −1 dB |
+| 9 | Limiter | chain, last | Look-ahead (1–10 ms), 4× oversampled true-peak detector (127-tap Kaiser polyphase), sliding minimum + release + box smoothing: the output never exceeds the ceiling |
+
+The engine's transition mixer (gapless splice, crossfade, smart fades, transport fades) runs before stage 2.
+
+**Real time.** `chain(rate, cfg, bypass)` returns a `DspControl` (control side) and a `Chain` (render side). The control side compiles a `Plan` (filter coefficients, smoothed targets) and sends it through a bounded channel with `try_send`; the render thread takes the newest plan with `try_recv` and sends the old one back to be freed, so `process` never allocates, locks or frees. Parameter changes that keep the structure glide in place over 20 ms (coefficients are interpolated linearly, which stays stable because the biquad stability region is convex); structural changes and bypass toggles crossfade between two processors over 30 ms. Bypass with a neutral plan returns the input untouched (bit-exact). Neutral stages are skipped.
+
+**Latency.** Only the limiter adds latency (look-ahead + 15 frames of detector delay). The engine adds it to its position report so events still fire when audio is heard.
+
+**Per output.** The platform names the active output (`cpal:<device>` on desktop; the Android route on phones). `tonearm-app::dsp` keeps one working profile per output (table `dsp_output`) plus named profiles (`dsp_profile`), with a global bypass and a per-output bypass. Switching output applies its settings without a gap.
+
+**Response curve.** `eq::response_curve(cfg, rate, n)` is a pure function (analytic biquad magnitude plus preamp) that UIs call on every edit.
+
+**AutoEQ.** `autoeq::parse` reads `ParametricEQ.txt` (preamp, PK/LS/LSC/HS/HSC/LP/HP/BP/NO/AP, Q or BW) and `GraphicEQ.txt` (mapped to the 31-band layout with auto preamp). Malformed or out-of-range lines are reported and skipped.
+
+**Output format** (A16.8): maximum rate, fixed rate, sample format (with TPDF dither for 16-bit) and resampler quality (32/128/256-tap sinc). Applied when the output is opened.
+
+**CPU** (`cargo run --release -p tonearm-dsp --example cpu`, stereo, 256-frame blocks; % of one core). Every stage on, 10 graphic + 10 parametric bands:
+
+| Machine | 44.1 kHz | 48 kHz | 96 kHz | 192 kHz |
+|---|---|---|---|---|
+| Desktop x86_64 | 1.1 % | 1.2 % | 2.3 % | 4.6 % |
+| Orange Pi 4A (Cortex-A55, aarch64 musl) | 6.7 % | 7.3 % | 14.7 % | 29.3 % |
+
+Per-stage numbers are in the PROGRESS.md slice log. EQ and the limiter are the two largest costs.
+
+One engine on both platforms: we do **not** use Android `audiofx` effects (A16 §1). Behaviour is therefore identical across devices and OEM effect bugs cannot affect it.
 
 ---
 

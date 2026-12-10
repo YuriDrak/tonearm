@@ -49,7 +49,7 @@ Owner's choice: Kotlin + Jetpack Compose UI, Media3 playback service, UniFFI bin
 | P2.3 | Media3 `MediaSessionService` with `CorePlayer` (SimpleBasePlayer facade): notification, lock screen, Bluetooth/headset controls | first version |
 | P2.4 | Remote control (pair with the hub and other devices) on Android | first version: bindings (start, pair, devices, hub status, control, play here/there) with a host test (hub + phone core + desk core); Devices tab and controlling banner; multicast lock for mDNS. On the owner's phone: endpoint listening on 47130 and reachable from the desktop and the Pi. Pairing across the owner's two subnets goes through the hub |
 | P2.5 | Local music on the phone (MediaStore / SAF) | first version: READ_MEDIA_AUDIO, MediaStore finds the top-level folders with music, the core's folder scanner reads them; untested on the device (needs the owner to grant the permission) |
-| P2.6 | Artwork, settings, audio focus policy, Android Auto (phase 3) | artwork done (lists, album page, now playing, media notification/lock screen); settings, audio focus not started |
+| P2.6 | Artwork, settings, audio focus policy, Android Auto (phase 3) | artwork done (lists, album page, now playing, media notification/lock screen); DSP bindings done (`tonearm-ffi::dsp`); settings UI and audio focus in progress (UI rebuild) |
 
 ## Blockers
 
@@ -62,11 +62,11 @@ Owner's choice: Kotlin + Jetpack Compose UI, Media3 playback service, UniFFI bin
 | Status | Count |
 |---|---|
 | verified | 0 |
-| done | 10 |
+| done | 21 |
 | partial | 34 |
-| not started | 111 |
+| not started | 100 |
 
-Done features so far: the remote protocol (R1–R7) and the hub extension (R11). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
+Done features so far: the remote protocol (R1–R7), the hub extension (R11) and audio processing (A16, F3.4, F3.5). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
 ---
 
@@ -112,9 +112,9 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | F3.1 | Playback engine and source resolution | 3 | partial | Engine done (`tonearm-playback`): 2 decoder slots, ≈3 s pre-buffer, wait-free render thread, `MediaOpener` trait with local `FileOpener`, events for start/end/duration/errors/need-next. Source resolution policy (offline → cache → stream) waits for slices 4 and 8 |
 | F3.2 | Queue model, operations, multiple queues | 4 | partial | `tonearm-app::PlayQueue` + player: replace, insert next/end/index, remove (current moves on), move, clear, shuffle with restorable original order, repeat off/all/one, stable uids and protocol deltas; the last 15 queues saved (schema v2) and the active one restored with its position. Missing: switching between saved queues in the UI, queue cleanup options |
 | F3.3 | Output routing, USB DAC, DSD, bit-perfect | 3 | partial | Default device via cpal (PipeWire/Pulse/ALSA on Linux, AAudio on Android; arm64 build checked); engine renders at the device rate, resampling once (rubato). Pass-through at native rate is bit-exact (capture tests). The output reopens the current default device when the stream fails (headphones connected/disconnected, device removed). Device selection and USB DAC pending |
-| F3.4 | DSP, equalizer, AutoEQ, ReplayGain | 9 | not started | See A16 |
-| F3.5 | Fades, crossfade, smart fades, gapless | 3, 9 | partial | Sample-exact gapless splice; crossfade with curves where both fades end together; no crossfade into items that disallow it (sequential albums); mix-only via the Flat curve; short fades on start/pause/resume/seek. Missing: fade-out before stop/skip/seek, smart fades (waveform analysis) |
-| F3.6 | Speed/pitch, chapters, audiobooks | 3 | not started | |
+| F3.4 | DSP, equalizer, AutoEQ, ReplayGain | 9 | done | `tonearm-dsp` chain in the render thread; ReplayGain per voice; per-output and named profiles; desktop Sound page; Android bindings. See A16 |
+| F3.5 | Fades, crossfade, smart fades, gapless | 3, 9 | done | Sample-exact gapless splice; crossfade with curves where both fades end together; no crossfade into items that disallow it (sequential albums); mix-only via the Flat curve; short fades on start/pause/resume/seek; fade-out before stop/skip/seek (commands wait for the fade); smart fades from an RMS envelope (whole-file analysis for local files, in-stream otherwise) |
+| F3.6 | Speed/pitch, chapters, audiobooks | 3 | partial | Speed 0.5–3× and pitch ±12 st (WSOLA, position and events stay in source time); skip silence with an audiobooks-only mode. Missing: chapters, per-book speed |
 | F3.7 | Media session, notification, headset, audio focus | 5, 6 | partial | Linux: MPRIS 2 (Root + Player: transport, seek, SetPosition, loop, shuffle, volume, metadata, Raise/Quit). Android Media3 session in phase 2 |
 | F3.8 | Renderers and casting | 10 | not started | See A15 |
 | F3.9 | Now Playing UI and sleep timer | 5, 6 | not started | |
@@ -274,15 +274,15 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 
 | ID | Feature | Slice | Status | Notes |
 |---|---|---|---|---|
-| A16.1 | Per-output profiles and bypass | 9 | not started |
-| A16.2 | ReplayGain and normalisation | 9 | not started |
-| A16.3 | Preamp, graphic EQ, parametric EQ, AutoEQ import | 9 | not started |
-| A16.4 | Compressor, limiter, expander, gate | 9 | not started |
-| A16.5 | Bass boost, virtualizer, crossfeed, mono, volume boost | 9 | not started |
-| A16.6 | Skip silence | 9 | not started |
-| A16.7 | Transitions: fades, crossfade curves, smart fades | 3, 9 | partial | Curves (Linear, Smooth/equal-power, Bungee, Flat, Disabled), crossfade and transport fades in the render thread (slice 3); smart fades pending |
-| A16.8 | Output format stage (max rate, fixed format, resampling) | 3 | partial | Resampling to the device rate done; max-rate and fixed-format settings pending |
-| A16.9 | Speed and pitch | 3 | not started |
+| A16.1 | Per-output profiles and bypass | 9 | done | One working profile per output (`dsp_output`, migration 0005) plus named profiles (`dsp_profile`), Saved/Modified status, global and per-output bypass; switching applies without a gap (30 ms crossfade). Desktop keys outputs as `cpal:<device>`; Android route keys come with the UI rebuild |
+| A16.2 | ReplayGain and normalisation | 9 | done | Track / album / auto (album when played in order) / prefer modes, preamp, untagged fallback, peak protection, RG2 or R128 reference; applied per voice before the mix |
+| A16.3 | Preamp, graphic EQ, parametric EQ, AutoEQ import | 9 | done | RBJ TDF-II biquads (f64 state), 5/10/15/31/custom graphic bands with presets, ≤ 20 parametric filters, auto preamp, AutoEQ ParametricEQ.txt and GraphicEQ.txt import, pure response-curve function; filters match the analytic response within 0.1 dB |
+| A16.4 | Compressor, limiter, expander, gate | 9 | done | Soft-knee stereo-linked dynamics; look-ahead limiter with 4× true-peak detection that never exceeds the ceiling (test on band-limited noise, 4× reference meter) |
+| A16.5 | Bass boost, virtualizer, crossfeed, mono, volume boost | 9 | done | Bass boost and tone shelves, binaural/transaural virtualizer, Bauer/Linkwitz-style crossfeed (exact on mono), M/S width, mono, balance, soft-clipped volume boost |
+| A16.6 | Skip silence | 9 | done | −55 dBFS for ≥ 20 ms, keeps 400 ms; never crosses a gapless splice; Off / On / Audiobooks only |
+| A16.7 | Transitions: fades, crossfade curves, smart fades | 3, 9 | done | Curves (Linear, Smooth/equal-power, Bungee, Flat, Disabled), crossfade and transport fades; fade-out before stop/skip/seek; smart fades trim silent edges from an RMS envelope analysed ahead |
+| A16.8 | Output format stage (max rate, fixed format, resampling) | 3 | done | Maximum rate, fixed rate, sample format (TPDF dither for 16-bit), resampler quality (32/128/256-tap sinc); applied when the output opens |
+| A16.9 | Speed and pitch | 3 | done | WSOLA 0.5–3× and ±12 semitones; bit-exact bypass at 1.0×; duration and pitch checked on testkit sweeps |
 
 ## R — Remote control (PROTOCOL.md; new feature, not in the reference app)
 
@@ -315,6 +315,7 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 | 5 — Linux desktop | 2026-12-10 | `tonearm-desktop` (Slint): browse, search, queue, transport; MPRIS (`tonearm-linux`, D-Bus test on a private bus); offscreen UI smoke test and PNG snapshots; started on KDE/Wayland |
 | 11 — Remote + hub | 2026-12-10 | PROTOCOL.md §16 hub; relay with end-to-end Noise; `RemoteService` (pair, hub uplink, direct/relayed control, move playback); Devices page; `tonearmd` with a 3 MB static aarch64 build; protocol, app and UI tests |
 | 4b — Playlists | 2026-12-10 | Schema v3 playlists, M3U/M3U8 import/export, save queue; library, app and UI tests |
+| 9 — Audio processing | 2026-12-10 | `tonearm-dsp` (34 unit + 12 integration tests: analytic filter responses ±0.1 dB, bit-exact bypass, neutral stages ≤ 1 LSB at 24 bits, true-peak ceiling, click-free sweeps, gapless bypass toggle, speed/pitch duration and pitch); engine integration (6 tests: profile + ReplayGain, profile switch, 2× speed, skip silence, fade before skip, smart fades); app facade with per-output persistence across restarts (4 tests); FFI round trip; desktop Sound page (UI smoke test). CPU, ms per second of stereo audio at 44.1 / 48 / 96 / 192 kHz — desktop x86_64: preamp 0.05/0.06/0.10/0.20, EQ 10+10+2 5.43/5.94/11.82/23.65, dynamics 0.64/0.72/1.36/2.66, spatial 0.29/0.35/0.63/1.27, boost 0.05/0.05/0.10/0.24, limiter 4.10/4.62/8.91/17.85, whole chain 10.56/11.74/22.93/45.87, 31-band EQ 7.15/7.79/15.58/31.13, skip silence 0.04/0.04/0.08/0.17, 1.5× speed 1.44/1.67/6.04/23.07, +3 st pitch 3.01/3.43/11.73/43.06. Orange Pi 4A (aarch64 musl): preamp 0.62/0.68/1.36/2.71, EQ 28.90/31.46/62.93/125.91, dynamics 8.63/9.39/18.76/37.42, spatial 3.46/3.76/7.54/15.09, boost 0.80/0.87/1.75/3.49, limiter 24.84/27.05/54.17/108.47, whole chain 67.26/73.22/146.50/293.09 (7.3 % of one core at 48 kHz), 31-band EQ 38.05/41.34/82.66/165.66, skip silence 0.40/0.44/0.88/1.75, 1.5× speed 16.87/19.56/69.79/262.11, +3 st pitch 33.62/38.77/132.49/483.90 |
 ## Known limitations (tracked)
 
 | Area | Limitation | Plan |
