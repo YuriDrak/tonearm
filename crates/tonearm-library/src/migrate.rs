@@ -11,6 +11,7 @@ use rusqlite::Connection;
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_play_queue.sql"),
+    include_str!("../migrations/0003_playlists.sql"),
 ];
 
 /// The schema version this build writes.

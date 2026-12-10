@@ -26,7 +26,7 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | done: `tonearm-linux::mpris`, D-Bus integration test on a private bus (CI too); registered live on KDE |
 | D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | partial: daemon done (hub, optional `--player`), static aarch64 musl build (3 MB) here and in CI, systemd unit, docs/pi-hub.md. **Needs the owner:** a run on the board |
 | D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | done in code: `RemoteService` (app test: direct + relayed control, moves both ways) and the Devices page (UI test drives pairing, control, play there/here). **Needs the owner:** a run across two machines and the Pi |
-| D8 | Playlists: create, edit, M3U import/export (library tests) | not started |
+| D8 | Playlists: create, edit, M3U import/export (library tests) | done: schema v3 playlists (entries keep path/title outside the library), M3U/M3U8 parser+writer, import/export/save-queue in the app, Playlists page; library, app and UI tests |
 | D9 | CI green: fmt, clippy, tests, Android cross-build, aarch64 cross-build | partial: all jobs defined (incl. `pi-cross`, D-Bus tests); not run yet (no GitHub remote) |
 
 ## Blockers
@@ -41,8 +41,8 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 |---|---|
 | verified | 0 |
 | done | 9 |
-| partial | 25 |
-| not started | 121 |
+| partial | 27 |
+| not started | 119 |
 
 Done features so far: the remote protocol (R1–R7) and the hub extension (R11). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
@@ -103,9 +103,9 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R11).
 
 | ID | Feature | Slice | Status | Notes |
 |---|---|---|---|---|
-| F4.1 | Playlist model and creation | 4 | not started | |
+| F4.1 | Playlist model and creation | 4 | partial | Playlists with ordered entries (library tracks or path+title), create/rename/delete, add/remove/move; Playlists page. Missing: folders, artwork, sort options |
 | F4.2 | Playlist kinds and sync modes | 4, 7 | not started | |
-| F4.3 | Editing, import, export, provider sync | 4 | not started | |
+| F4.3 | Editing, import, export, provider sync | 4 | partial | M3U/M3U8 import (EXTINF, relative paths, Windows separators, file:// and stream URLs) and export (relative paths), save queue as playlist. Missing: provider playlist sync, other formats (PLS, XSPF) |
 | F4.4 | Smart playlists | 4 | not started | |
 | F4.5 | Playlist tags | 4 | not started | |
 | F4.6 | Personal, instant, decade, album, track mixes | 4 | not started | |

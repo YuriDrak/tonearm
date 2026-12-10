@@ -8,6 +8,7 @@
 //!   (`PlayerCommand`, `PlayerState`), so local and remote control share one API.
 
 pub mod history;
+pub mod m3u;
 pub mod player;
 pub mod queue;
 pub mod remote;
@@ -225,6 +226,138 @@ impl AppCore {
             })
             .map(|_| ())
             .map_err(|e| AppError::Invalid(e.message))
+    }
+
+    // ---- playlists (A04 §F4.1–F4.3) ----------------------------------------
+
+    /// The library track for a local path, if any.
+    fn track_for_path(&self, path: &str) -> Option<tonearm_core::TrackId> {
+        let providers = self.db.providers().ok()?;
+        providers
+            .iter()
+            .filter(|p| p.kind == ProviderKind::Local)
+            .find_map(|p| self.db.find_track(p.id, path).ok().flatten())
+            .map(|t| t.id)
+    }
+
+    /// Imports an M3U/M3U8 file as a new playlist named after the file.
+    /// Returns the playlist id and how many entries matched library tracks.
+    pub fn import_m3u(&self, file: &Path) -> Result<(i64, usize)> {
+        let text = String::from_utf8_lossy(&std::fs::read(file)?).into_owned();
+        let entries = m3u::parse(&text, file.parent());
+        let name = file.file_stem().map_or_else(
+            || "Imported".to_owned(),
+            |s| s.to_string_lossy().into_owned(),
+        );
+        let inputs: Vec<tonearm_library::EntryInput> = entries
+            .iter()
+            .map(|e| tonearm_library::EntryInput {
+                track: e
+                    .path()
+                    .and_then(|p| self.track_for_path(&p.to_string_lossy())),
+                path: Some(e.location.clone()),
+                title: e.title.clone(),
+                duration_ms: e.duration_ms,
+            })
+            .collect();
+        let matched = inputs.iter().filter(|e| e.track.is_some()).count();
+        let now = tonearm_remote::now_ms();
+        let id = self.db.create_playlist(&name, now)?;
+        self.db.set_playlist_entries(id, &inputs, now)?;
+        Ok((id, matched))
+    }
+
+    /// Writes playlist `id` as extended M3U (paths relative to the file's folder).
+    pub fn export_m3u(&self, id: i64, file: &Path) -> Result<usize> {
+        let entries: Vec<m3u::M3uEntry> = self
+            .db
+            .playlist_entries(id)?
+            .into_iter()
+            .filter_map(|e| {
+                let location = e
+                    .track
+                    .as_ref()
+                    .and_then(|t| t.path.clone())
+                    .or(e.path.clone())?;
+                let title = match &e.track {
+                    Some(t) if !t.artist_display.is_empty() => {
+                        Some(format!("{} - {}", t.artist_display, t.title))
+                    }
+                    Some(t) => Some(t.title.clone()),
+                    None => e.title.clone(),
+                };
+                let duration_ms = e
+                    .track
+                    .as_ref()
+                    .and_then(|t| t.duration_ms)
+                    .or(e.duration_ms);
+                Some(m3u::M3uEntry {
+                    location,
+                    title,
+                    duration_ms,
+                })
+            })
+            .collect();
+        std::fs::write(file, m3u::write(&entries, file.parent()))?;
+        Ok(entries.len())
+    }
+
+    /// Saves the current queue (play order) as a new playlist.
+    pub fn save_queue_as_playlist(&self, name: &str) -> Result<i64> {
+        let items = self.player.queue_items();
+        let resolver = LibraryResolver::new(self.db.clone());
+        let inputs: Vec<tonearm_library::EntryInput> = items
+            .iter()
+            .map(|i| tonearm_library::EntryInput {
+                track: resolver.resolve(&i.media).and_then(|r| r.track),
+                path: i.media.hint.path.clone(),
+                title: Some(i.meta.title.clone()),
+                duration_ms: i.meta.duration_ms,
+            })
+            .collect();
+        let now = tonearm_remote::now_ms();
+        let id = self.db.create_playlist(name, now)?;
+        self.db.set_playlist_entries(id, &inputs, now)?;
+        Ok(id)
+    }
+
+    /// Queue items for a playlist: library tracks, plus entries outside the
+    /// library that still exist on disk.
+    pub fn playlist_items(&self, id: i64) -> Result<Vec<NewItem>> {
+        let providers = self.db.providers()?;
+        Ok(self
+            .db
+            .playlist_entries(id)?
+            .into_iter()
+            .filter_map(|e| match &e.track {
+                Some(t) => providers
+                    .iter()
+                    .find(|p| p.id == t.provider_id)
+                    .map(|p| resolve::new_item(p, t)),
+                None => {
+                    let path = e.path.clone().filter(|p| Path::new(p).is_file())?;
+                    Some(NewItem {
+                        media: tonearm_remote::model::MediaRef {
+                            source: tonearm_remote::model::SourceRef {
+                                kind: "local".into(),
+                                server: "0000000000000000".into(),
+                            },
+                            id: path.clone(),
+                            hint: tonearm_remote::model::MediaHint {
+                                path: Some(path),
+                                ..Default::default()
+                            },
+                        },
+                        meta: tonearm_remote::model::ItemMeta {
+                            title: e.display_title(),
+                            duration_ms: e.duration_ms,
+                            ..Default::default()
+                        },
+                        origin: tonearm_remote::model::Origin::User,
+                    })
+                }
+            })
+            .collect())
     }
 
     /// Saves state and stops playback threads.

@@ -112,6 +112,33 @@ fn browse_play_and_queue() {
     assert_eq!(w.get_repeat(), 1);
     assert!(w.get_shuffle());
 
+    // Playlists: save the queue, open it, export and import it back, delete.
+    w.invoke_save_queue_playlist("Evening".into());
+    w.invoke_show_playlists();
+    assert_eq!(w.get_page(), 6);
+    assert_eq!(w.get_playlists().row_count(), 1);
+    let pl = w.get_playlists().row_data(0).unwrap();
+    assert_eq!(pl.name, "Evening");
+    w.invoke_open_playlist(pl.id);
+    assert_eq!(w.get_page(), 2);
+    assert_eq!(w.get_tracks().row_count(), 3);
+    let exported = dir.path().join("evening.m3u8");
+    w.invoke_export_playlist(pl.id, exported.to_string_lossy().as_ref().into());
+    assert!(
+        std::fs::read_to_string(&exported)
+            .unwrap()
+            .starts_with("#EXTM3U")
+    );
+    w.invoke_import_playlist(exported.to_string_lossy().as_ref().into());
+    assert_eq!(w.get_playlists().row_count(), 2);
+    assert!(
+        w.get_status().contains("3 tracks matched"),
+        "{}",
+        w.get_status()
+    );
+    w.invoke_delete_playlist(pl.id);
+    assert_eq!(w.get_playlists().row_count(), 1);
+
     w.invoke_queue_clear();
     settle();
     assert_eq!(w.get_queue().row_count(), 0);

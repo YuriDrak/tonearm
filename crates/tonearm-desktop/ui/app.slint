@@ -7,6 +7,7 @@ export struct AlbumRow { id: int, title: string, artist: string, detail: string 
 export struct ArtistRow { id: int, name: string, detail: string }
 export struct TrackRow { title: string, artist: string, album: string, duration: string, number: string }
 export struct QueueRow { uid: string, title: string, artist: string, duration: string, current: bool, unavailable: bool }
+export struct PlaylistRow { id: int, name: string, detail: string }
 export struct DeviceRow { id: string, name: string, detail: string, online: bool, paired: bool, hub: bool, controllable: bool }
 
 component NavItem inherits Rectangle {
@@ -57,6 +58,7 @@ export component AppWindow inherits Window {
     in property <bool> tracks-all;
     in property <[QueueRow]> queue;
     in property <[string]> folders;
+    in property <[PlaylistRow]> playlists;
     in property <string> status;
 
     in property <string> np-title;
@@ -104,6 +106,12 @@ export component AppWindow inherits Window {
     callback queue-clear();
     callback add-folder(string);
     callback rescan(bool);
+    callback show-playlists();
+    callback open-playlist(int);
+    callback import-playlist(string);
+    callback export-playlist(int, string);
+    callback delete-playlist(int);
+    callback save-queue-playlist(string);
     callback show-devices();
     callback allow-pairing();
     callback pair-device(string, string);
@@ -131,6 +139,7 @@ export component AppWindow inherits Window {
                     NavItem { text: "Albums"; selected: root.page == 0; clicked => { root.show-albums(); } }
                     NavItem { text: "Artists"; selected: root.page == 1; clicked => { root.show-artists(); } }
                     NavItem { text: "Tracks"; selected: root.page == 2 && root.tracks-all; clicked => { root.show-all-tracks(); } }
+                    NavItem { text: "Playlists"; selected: root.page == 6; clicked => { root.show-playlists(); } }
                     NavItem { text: "Queue (" + root.queue.length + ")"; selected: root.page == 3; clicked => { root.show-queue(); } }
                     NavItem { text: "Music folders"; selected: root.page == 4; clicked => { root.show-folders(); } }
                     NavItem { text: "Devices"; selected: root.page == 5; clicked => { root.show-devices(); } }
@@ -209,6 +218,8 @@ export component AppWindow inherits Window {
                         padding: 12px;
                         spacing: 8px;
                         Text { text: "Queue"; font-size: 20px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                        plname := LineEdit { placeholder-text: "Playlist name"; width: 200px; }
+                        Button { text: "Save as playlist"; clicked => { root.save-queue-playlist(plname.text); plname.text = ""; } }
                         Button { text: "Clear"; clicked => { root.queue-clear(); } }
                     }
                     ListView {
@@ -252,6 +263,37 @@ export component AppWindow inherits Window {
                         Button { text: "Full rescan"; clicked => { root.rescan(true); } }
                     }
                     Rectangle { vertical-stretch: 1; }
+                }
+                if root.page == 6: VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text { text: "Playlists"; font-size: 20px; font-weight: 700; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        m3u := LineEdit { placeholder-text: "M3U file to import, or file/folder to export to"; horizontal-stretch: 1; }
+                        Button { text: "Import M3U"; clicked => { root.import-playlist(m3u.text); } }
+                    }
+                    if root.playlists.length == 0: Text { text: "No playlists yet. Import an M3U file, or save the queue as a playlist."; color: Palette.foreground.transparentize(40%); }
+                    ListView {
+                        for p in root.playlists: RowArea {
+                            height: 48px;
+                            activated => { root.open-playlist(p.id); }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 6px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text { text: p.name; font-weight: 600; overflow: elide; }
+                                    Text { text: p.detail; font-size: 11px; color: Palette.foreground.transparentize(40%); }
+                                }
+                                Button { text: "Open"; clicked => { root.open-playlist(p.id); } }
+                                Button { text: "Export"; clicked => { root.export-playlist(p.id, m3u.text); } }
+                                Button { text: "Delete"; clicked => { root.delete-playlist(p.id); } }
+                            }
+                        }
+                    }
                 }
                 if root.page == 5: VerticalLayout {
                     padding: 16px;

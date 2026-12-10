@@ -217,6 +217,22 @@ fn load_artists(st: &Arc<State>, ui: &Ui) {
     );
 }
 
+fn load_playlists(st: &State, w: &AppWindow) {
+    let rows: Vec<PlaylistRow> = st
+        .core
+        .library()
+        .playlists()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| PlaylistRow {
+            id: p.id as i32,
+            name: p.name.into(),
+            detail: format!("{} tracks · {}", p.entries, fmt_ms(p.duration_ms)).into(),
+        })
+        .collect();
+    w.set_playlists(model(rows));
+}
+
 fn refresh_folders(st: &Arc<State>, w: &AppWindow) {
     let folders: Vec<SharedString> = st
         .core
@@ -705,6 +721,97 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
                 refresh_folders(st, &w);
                 rescan(st, &ui, false);
             }
+            Err(e) => w.set_status(e.to_string().into()),
+        }
+    });
+    on!(st, ui, on_show_playlists, |w| {
+        w.set_page(6);
+        load_playlists(st, &w);
+    });
+    on!(st, ui, on_open_playlist, |w, id| {
+        let id = i64::from(id);
+        let core = st.core.clone();
+        let st2 = st.clone();
+        let _ = w;
+        background(
+            &ui,
+            move || {
+                let p = core.library().playlist(id)?;
+                let tracks: Vec<Track> = core
+                    .library()
+                    .playlist_entries(id)?
+                    .into_iter()
+                    .filter_map(|e| e.track)
+                    .collect();
+                Ok::<_, tonearm_library::LibraryError>((p, tracks))
+            },
+            move |w, r| match r {
+                Ok((p, tracks)) => {
+                    let missing = p.entries as usize - tracks.len();
+                    let title = if missing > 0 {
+                        format!("{} ({missing} not in library)", p.name)
+                    } else {
+                        p.name
+                    };
+                    show_tracks(&st2, &w, title, tracks, false);
+                }
+                Err(e) => w.set_status(e.to_string().into()),
+            },
+        );
+    });
+    on!(st, ui, on_import_playlist, |w, path| {
+        let path = PathBuf::from(path.trim());
+        match st.core.import_m3u(&path) {
+            Ok((_, matched)) => {
+                w.set_status(
+                    format!("Imported {} ({matched} tracks matched)", path.display()).into(),
+                );
+                load_playlists(st, &w);
+            }
+            Err(e) => w.set_status(format!("Import failed: {e}").into()),
+        }
+    });
+    on!(st, ui, on_export_playlist, |w, id, target| {
+        let target = PathBuf::from(target.trim());
+        let id = i64::from(id);
+        let file = match st.core.library().playlist(id) {
+            Ok(p) if target.as_os_str().is_empty() || target.is_dir() => {
+                let dir = if target.as_os_str().is_empty() {
+                    st.core
+                        .music_folders()
+                        .ok()
+                        .and_then(|f| f.into_iter().next())
+                        .unwrap_or_default()
+                } else {
+                    target
+                };
+                dir.join(format!("{}.m3u8", p.name.replace('/', "_")))
+            }
+            Ok(_) => target,
+            Err(e) => {
+                w.set_status(e.to_string().into());
+                return;
+            }
+        };
+        match st.core.export_m3u(id, &file) {
+            Ok(n) => w.set_status(format!("Exported {n} entries to {}", file.display()).into()),
+            Err(e) => w.set_status(format!("Export failed: {e}").into()),
+        }
+    });
+    on!(st, ui, on_delete_playlist, |w, id| {
+        if let Err(e) = st.core.library().delete_playlist(i64::from(id)) {
+            w.set_status(e.to_string().into());
+        }
+        load_playlists(st, &w);
+    });
+    on!(st, ui, on_save_queue_playlist, |w, name| {
+        let name = if name.trim().is_empty() {
+            "Queue".to_owned()
+        } else {
+            name.trim().to_owned()
+        };
+        match st.core.save_queue_as_playlist(&name) {
+            Ok(_) => w.set_status(format!("Saved the queue as \"{name}\"").into()),
             Err(e) => w.set_status(e.to_string().into()),
         }
     });
