@@ -23,7 +23,7 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | D2 | Plays gaplessly with play/pause/seek/next/previous/volume (engine tests done; end-to-end in the app) | done: engine + player tests; transport bar in the desktop UI |
 | D3 | Queue: add, play next, move, remove, clear, shuffle with restorable order, repeat off/all/one; queue and position survive a restart (app tests) | done: core tests + queue page in the desktop UI |
 | D4 | Play history and play/skip counts recorded with thresholds (app tests) | done (`tonearm-app` tests) |
-| D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | not started |
+| D5 | MPRIS: media keys and desktop widgets control playback and show metadata (`playerctl` script) | done: `tonearm-linux::mpris`, D-Bus integration test on a private bus (CI too); registered live on KDE |
 | D6 | `tonearmd` cross-builds for aarch64 and runs as hub (and optionally player) on the Orange Pi 4A (CI build + manual run on the board) | not started |
 | D7 | Desktop pairs with the hub and with another instance; controls a remote player directly **and** through the hub relay; handoff moves queue and position (in-process protocol tests + manual two-machine run) | partial: protocol v1 done |
 | D8 | Playlists: create, edit, M3U import/export (library tests) | not started |
@@ -41,8 +41,8 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 |---|---|
 | verified | 0 |
 | done | 7 |
-| partial | 23 |
-| not started | 124 |
+| partial | 24 |
+| not started | 123 |
 
 Done features so far: the remote protocol (R1–R7). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
@@ -93,7 +93,7 @@ Done features so far: the remote protocol (R1–R7). Partial features are the st
 | F3.4 | DSP, equalizer, AutoEQ, ReplayGain | 9 | not started | See A16 |
 | F3.5 | Fades, crossfade, smart fades, gapless | 3, 9 | partial | Sample-exact gapless splice; crossfade with curves where both fades end together; no crossfade into items that disallow it (sequential albums); mix-only via the Flat curve; short fades on start/pause/resume/seek. Missing: fade-out before stop/skip/seek, smart fades (waveform analysis) |
 | F3.6 | Speed/pitch, chapters, audiobooks | 3 | not started | |
-| F3.7 | Media session, notification, headset, audio focus | 5, 6 | not started | MPRIS on Linux, Media3 on Android |
+| F3.7 | Media session, notification, headset, audio focus | 5, 6 | partial | Linux: MPRIS 2 (Root + Player: transport, seek, SetPosition, loop, shuffle, volume, metadata, Raise/Quit). Android Media3 session in phase 2 |
 | F3.8 | Renderers and casting | 10 | not started | See A15 |
 | F3.9 | Now Playing UI and sleep timer | 5, 6 | not started | |
 | F3.10 | History, resume, user-data sync | 1, 3 | partial | Play/skip thresholds applied on every item end (`history::outcome`), counters and events written; queue position saved and restored. Missing: per-track resume points for long tracks/audiobooks, provider user-data sync |

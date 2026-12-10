@@ -22,6 +22,42 @@ fn open_output() -> (Box<dyn Output>, Option<String>) {
     }
 }
 
+/// Media keys and desktop widgets. Optional: the app works without a session bus.
+#[cfg(target_os = "linux")]
+fn start_mpris(
+    core: &AppCore,
+    window: &tonearm_desktop::AppWindow,
+) -> Option<tonearm_linux::mpris::Handle> {
+    let weak = window.as_weak();
+    let raise: tonearm_linux::mpris::Hook = Arc::new(move || {
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                let _ = w.show();
+            }
+        });
+    });
+    let quit: tonearm_linux::mpris::Hook = Arc::new(|| {
+        let _ = slint::invoke_from_event_loop(|| {
+            let _ = slint::quit_event_loop();
+        });
+    });
+    let opts = tonearm_linux::mpris::Options {
+        bus_name: "tonearm".into(),
+        identity: "Tonearm".into(),
+        desktop_entry: "tonearm".into(),
+        raise: Some(raise),
+        quit: Some(quit),
+    };
+    match tonearm_linux::mpris::start(core.player().clone(), opts) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            tracing::warn!(error = %e, "MPRIS disabled");
+            None
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -58,6 +94,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         core.add_music_folder(f)?;
     }
     let ui = tonearm_desktop::build(core.clone(), warning)?;
+    #[cfg(target_os = "linux")]
+    let _mpris = start_mpris(&core, &ui.window);
     ui.window.run()?;
     core.shutdown();
     Ok(())
