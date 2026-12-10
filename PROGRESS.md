@@ -44,7 +44,7 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 | partial | 24 |
 | not started | 123 |
 
-Done features so far: the remote protocol (R1–R7) and the hub extension (R9). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
+Done features so far: the remote protocol (R1–R7) and the hub extension (R11). Partial features are the storage and query foundations from slice 1, the local source from slice 2 and the playback engine from slice 3.
 
 ---
 
@@ -273,10 +273,10 @@ Done features so far: the remote protocol (R1–R7) and the hub extension (R9). 
 | R5 | Commands, grants, optimistic concurrency | Phase 3 | done | |
 | R6 | Handoff between players | Phase 3 | done | |
 | R7 | Device list aggregation | Phase 3 | done | Library-level helpers only; device-list UI in slice 11 |
-| R9 | Hub: registry, state cache, end-to-end relay (PROTOCOL.md §16) | 11 | done | `tonearm-remote::hub` + `relay`; three-instance localhost test (pair, register, relay control, state cache, offline). Daemon and app wiring tracked under D6/D7 |
 | R8 | Controller UI in the app | 11 | not started | |
 | R9 | Headless Linux player (`tonearmd`) | 11 | not started | `remote-demo player` is a stand-in without audio |
 | R10 | Android: remote server in the playback service | 11 | not started | |
+| R11 | Hub: registry, state cache, end-to-end relay (PROTOCOL.md §16) | 11 | done | `tonearm-remote::hub` + `relay`; three-instance localhost test (pair, register, relay control, state cache, offline). Daemon and app wiring tracked under D6/D7 |
 
 ---
 
