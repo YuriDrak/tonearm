@@ -5,13 +5,15 @@
 
 import { Button, CheckBox, ComboBox, LineEdit, Slider, Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { GraphicEq, EqBand } from "components/graphic-eq.slint";
+
+export { EqBand }
 
 export struct FlagParam { key: string, label: string, value: bool }
 export struct ChoiceParam { key: string, label: string, options: [string], index: int }
 // `decimals`: digits shown after the point (0–2).
 export struct NumParam { key: string, label: string, value: float, min: float, max: float, step: float, unit: string, decimals: int }
 export struct DspSection { title: string, note: string, flags: [FlagParam], choices: [ChoiceParam], nums: [NumParam] }
-export struct BandRow { label: string, gain: float }
 export struct PeqRow { enabled: bool, kind: int, freq: string, gain: string, q: string }
 
 export global DspUi {
@@ -27,11 +29,13 @@ export global DspUi {
     in property <int> layout-index;
     in property <[string]> layout-names: ["5 bands", "10 bands", "15 bands", "31 bands"];
     in property <[string]> preset-names;
-    in property <[BandRow]> bands;
+    in property <[EqBand]> bands;
     in property <float> band-min: -15;
     in property <float> band-max: 15;
-    // SVG path of the response curve, in a 1000 × 300 box (±15 dB).
+    // SVG path of the response curve, in a 1000 × 300 box (±15 dB), and the
+    // same closed against 0 dB for the fill.
     in property <string> curve;
+    in property <string> curve-fill;
 
     in property <bool> peq-enabled;
     in property <[string]> peq-kinds;
@@ -41,6 +45,8 @@ export global DspUi {
     callback choice(string, int);
     callback num(string, float);
     callback band(int, float);
+    // Every band to 0 dB.
+    callback eq-flat();
     callback layout(int);
     callback preset(int);
     callback peq-flag(int, bool);
@@ -176,7 +182,7 @@ export component DspPage inherits VerticalLayout {
                             accessible-label: "Band layout";
                             selected => { DspUi.layout(self.current-index); }
                         }
-                        Text { text: "Preset"; vertical-alignment: center; }
+                        Text { text: "Preset"; vertical-alignment: center; color: Theme.on-surface-variant; }
                         ComboBox {
                             width: 170px;
                             model: DspUi.preset-names;
@@ -184,53 +190,27 @@ export component DspPage inherits VerticalLayout {
                             accessible-label: "Preset";
                             selected => { DspUi.preset(self.current-index); }
                         }
+                        Button {
+                            text: "Flat";
+                            accessible-label: "Set every band to 0 dB";
+                            clicked => { DspUi.eq-flat(); }
+                        }
                     }
-                    // Response curve behind the band sliders.
-                    Rectangle {
-                        height: 220px;
-                        border-radius: 6px;
-                        background: Theme.surface;
-                        clip: true;
-                        Path {
-                            width: parent.width;
-                            height: parent.height;
-                            viewbox-width: 1000;
-                            viewbox-height: 300;
-                            commands: "M 0 150 L 1000 150";
-                            stroke: Theme.outline-variant;
-                            stroke-width: 1px;
-                        }
-                        Path {
-                            width: parent.width;
-                            height: parent.height;
-                            viewbox-width: 1000;
-                            viewbox-height: 300;
-                            commands: DspUi.curve;
-                            stroke: Theme.art;
-                            stroke-width: 2px;
-                            accessible-role: image;
-                            accessible-label: "Equalizer response curve";
-                        }
-                        HorizontalLayout {
-                            padding: 4px;
-                            for b[i] in DspUi.bands: VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 20px;
-                                spacing: 2px;
-                                Slider {
-                                    orientation: vertical;
-                                    vertical-stretch: 1;
-                                    minimum: DspUi.band-min;
-                                    maximum: DspUi.band-max;
-                                    step: 0.5;
-                                    value: b.gain;
-                                    enabled: DspUi.graphic-enabled;
-                                    accessible-label: b.label + " band gain";
-                                    changed(v) => { DspUi.band(i, v); }
-                                }
-                                Text { text: b.label; font-size: 10px; horizontal-alignment: center; }
-                            }
-                        }
+                    GraphicEq {
+                        height: 300px;
+                        bands: DspUi.bands;
+                        curve: DspUi.curve;
+                        curve-fill: DspUi.curve-fill;
+                        min-db: DspUi.band-min;
+                        max-db: DspUi.band-max;
+                        enabled: DspUi.graphic-enabled;
+                        band-changed(i, v) => { DspUi.band(i, v); }
+                    }
+                    Text {
+                        text: "Drag a band, or use the mouse wheel or the arrow keys (Page Up/Down: ±3 dB). Double-click or Home: back to 0 dB.";
+                        font-size: Theme.caption-size;
+                        color: Theme.on-surface-variant;
+                        wrap: word-wrap;
                     }
                 }
             }

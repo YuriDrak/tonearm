@@ -210,6 +210,16 @@ fn browse_play_and_queue() {
     g.invoke_layout(3);
     assert_eq!(g.get_bands().row_count(), 31);
     g.invoke_band(0, 4.0);
+    assert_eq!(
+        g.get_bands().row_data(0).unwrap().gain,
+        4.0,
+        "the handle stays where it was released"
+    );
+    assert!(
+        g.get_bands().row_data(0).unwrap().x < 0.01,
+        "20 Hz band at the left"
+    );
+    assert!(g.get_curve_fill().ends_with('Z'));
     g.invoke_num("speed".into(), 1.5);
     g.invoke_flag("lim.on".into(), true);
     g.invoke_choice("rg.mode".into(), 1);
@@ -228,6 +238,19 @@ fn browse_play_and_queue() {
     assert!(s.config.limiter.enabled);
     assert_eq!(s.config.parametric.filters[0].freq_hz, 250.0);
     assert!(!g.get_curve().is_empty());
+    g.invoke_eq_flat();
+    assert!(
+        core.dsp_state()
+            .unwrap()
+            .config
+            .graphic
+            .gains_db
+            .iter()
+            .all(|g| *g == 0.0),
+        "Flat sets every band to 0 dB"
+    );
+    assert_eq!(g.get_bands().row_data(0).unwrap().gain, 0.0);
+    g.invoke_band(0, 4.0);
     g.invoke_save_profile_as("Mine".into());
     assert!(g.get_profile_text().contains("Mine"));
     g.invoke_num("tone.bass".into(), 3.0);

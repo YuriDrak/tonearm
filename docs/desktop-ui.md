@@ -204,3 +204,33 @@ Selected renders are in `docs/screenshots/desktop/`.
 - Icons do not scale with text size.
 - Drag-to-reorder in the queue panel uses up/down buttons and accessible actions instead of a
   drag gesture.
+
+## 10. Graphic equalizer (2026-12-11)
+
+The first version put the band sliders in equal-width columns over a response curve drawn on a
+logarithmic frequency axis. A band's control was not where its effect showed on the curve. There
+were no dB values, no scale and no quick way back to flat.
+
+The redesign (`ui/components/graphic-eq.slint`):
+
+- **Position.** Each band sits at its real frequency on the curve's 20 Hz–20 kHz log axis (`x`
+  from Rust), so the curve passes through the handles.
+- **Scale.**
+  - A dB grid at ±12, ±6 and 0, with labels; the 0 dB line is stronger.
+  - Frequency labels along the axis with "Hz", shown every other label when crowded (31 bands),
+    with the hovered band highlighted.
+- **Values.** With 10 bands or fewer, every non-zero band shows its value. With more, the value
+  shows on hover, drag or focus. A stem from 0 dB and the filled area under the curve show the
+  boost or cut at a glance.
+- **Input.**
+  - Drag a band vertically in 0.5 dB steps, with a detent at 0 dB.
+  - Mouse wheel: ±0.5 dB. Arrow keys: ±0.5 dB. Page Up / Page Down: ±3 dB.
+  - Double-click or Home resets the band.
+  - A handle keeps its value when released, and the model row updates in place.
+- **Actions.** Band layout, presets and **Flat** (every band to 0 dB) are in the card header.
+- **Off.** The curve dims and a note says the equalizer is off; edits still apply when it is
+  turned on.
+- **Accessibility.** Each band is a slider labelled with its frequency, with a spoken value
+  ("plus 3 decibels") and increment and decrement actions.
+
+Renders: `docs/screenshots/desktop/11-equalizer-{light,dark}.png`.

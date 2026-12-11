@@ -1,0 +1,257 @@
+// Graphic equalizer (docs/desktop-ui.md §10): band handles sit at their
+// real frequency on the response curve's log axis, over a dB grid; values
+// are always readable; drag, wheel and keys adjust, with a detent at 0 dB.
+
+import { Theme } from "../theme.slint";
+import { FocusRing } from "controls.slint";
+
+// `x`: the band's position on the 20 Hz–20 kHz log axis (0–1).
+export struct EqBand { label: string, freq: string, gain: float, x: float }
+
+component BandHandle inherits Rectangle {
+    in property <EqBand> band;
+    in property <float> min-db;
+    in property <float> max-db;
+    in property <length> plot-height;
+    in property <bool> active;
+    in property <bool> show-value;
+    callback changed(float);
+    callback hovering(bool);
+
+    property <bool> dragging;
+    property <float> drag-gain;
+    property <float> gain: dragging ? drag-gain : band.gain;
+    property <length> cy: plot-height * (max-db - gain) / (max-db - min-db);
+    property <length> zero-y: plot-height * max-db / (max-db - min-db);
+
+    function y-to-db(y: length) -> float {
+        let db = root.max-db - y / root.plot-height * (root.max-db - root.min-db);
+        let stepped = Math.round(db * 2) / 2;
+        // Detent: within 0.4 dB of zero snaps to 0.
+        return Math.abs(stepped) < 0.4 ? 0 : Math.clamp(stepped, root.min-db, root.max-db);
+    }
+    function set(db: float) {
+        root.changed(Math.clamp(Math.round(db * 2) / 2, root.min-db, root.max-db));
+    }
+
+    accessible-role: slider;
+    accessible-label: band.freq;
+    accessible-value: (gain > 0 ? "+" : "") + Math.round(gain * 10) / 10 + " decibels";
+    accessible-value-minimum: min-db;
+    accessible-value-maximum: max-db;
+    accessible-value-step: 0.5;
+    accessible-action-increment => { root.set(root.band.gain + 0.5); }
+    accessible-action-decrement => { root.set(root.band.gain - 0.5); }
+    forward-focus: fs;
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.UpArrow { root.set(root.band.gain + 0.5); return accept; }
+            if e.text == Key.DownArrow { root.set(root.band.gain - 0.5); return accept; }
+            if e.text == Key.PageUp { root.set(root.band.gain + 3); return accept; }
+            if e.text == Key.PageDown { root.set(root.band.gain - 3); return accept; }
+            if e.text == Key.Home { root.set(0); return accept; }
+            reject
+        }
+    }
+    // The column of this band: hover shows its guide and value.
+    ta := TouchArea {
+        mouse-cursor: ns-resize;
+        changed has-hover => { root.hovering(self.has-hover); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.dragging = true;
+                root.drag-gain = root.y-to-db(self.mouse-y);
+                fs.focus();
+            }
+            if e.kind == PointerEventKind.up && root.dragging {
+                root.dragging = false;
+                root.changed(root.drag-gain);
+            }
+        }
+        moved => {
+            if root.dragging {
+                root.drag-gain = root.y-to-db(self.mouse-y);
+            }
+        }
+        double-clicked => { root.set(0); }
+        scroll-event(e) => {
+            if e.delta-y > 0 { root.set(root.band.gain + 0.5); return accept; }
+            if e.delta-y < 0 { root.set(root.band.gain - 0.5); return accept; }
+            reject
+        }
+    }
+    // Guide line.
+    Rectangle {
+        x: (root.width - 2px) / 2;
+        y: 0;
+        width: 2px;
+        height: root.plot-height;
+        border-radius: 1px;
+        background: Theme.on-surface-variant;
+        opacity: ta.has-hover || root.dragging || fs.has-focus ? 0.35 : 0.08;
+        animate opacity { duration: Theme.fast; }
+    }
+    // Stem from 0 dB to the handle.
+    Rectangle {
+        x: (root.width - 4px) / 2;
+        y: min(root.cy, root.zero-y);
+        width: 4px;
+        height: abs(root.cy - root.zero-y);
+        border-radius: 2px;
+        background: Theme.art;
+        opacity: root.active ? 0.5 : 0.2;
+    }
+    // Handle.
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.cy - self.height / 2;
+        width: ta.has-hover || root.dragging || fs.has-focus ? 18px : 14px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.active ? Theme.art : Theme.outline;
+        border-width: 2px;
+        border-color: Theme.surface;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #00000040;
+        animate width { duration: Theme.fast; }
+    }
+    // Value above the handle (always for few bands, else on hover/drag/focus).
+    if root.show-value || ta.has-hover || root.dragging || fs.has-focus: Text {
+        x: (root.width - self.width) / 2;
+        y: max(0px, root.cy - 34px);
+        text: (root.gain > 0 ? "+" : "") + Math.round(root.gain * 10) / 10;
+        font-size: Theme.caption-size;
+        font-weight: 700;
+        color: root.dragging || fs.has-focus ? Theme.art : Theme.on-surface;
+    }
+    FocusRing {
+        x: (root.width - 26px) / 2;
+        y: root.cy - 13px;
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        shown: fs.has-focus;
+    }
+}
+
+export component GraphicEq inherits Rectangle {
+    in property <[EqBand]> bands;
+    // The response as SVG paths in a 1000 × 300 box covering ±15 dB.
+    in property <string> curve;
+    in property <string> curve-fill;
+    in property <float> min-db: -15;
+    in property <float> max-db: 15;
+    in property <bool> enabled: true;
+    callback band-changed(int, float);
+
+    property <length> gutter-left: 44px;
+    property <length> gutter-bottom: Theme.caption-size * 2 + 8px;
+    property <length> plot-w: self.width - gutter-left - 12px;
+    property <length> plot-h: self.height - gutter-bottom - 8px;
+    property <int> hovered: -1;
+    property <length> column: plot-w / max(1, bands.length);
+    // dB → y in the plot.
+    function db-y(db: float) -> length {
+        return 8px + root.plot-h * (root.max-db - db) / (root.max-db - root.min-db);
+    }
+
+    min-height: 240px;
+    border-radius: Theme.radius-md;
+    background: Theme.surface;
+
+    // dB grid and labels.
+    for db in [12, 6, 0, -6, -12]: Rectangle {
+        x: root.gutter-left;
+        y: root.db-y(db);
+        width: root.plot-w;
+        height: 1px;
+        background: db == 0 ? Theme.outline : Theme.outline-variant;
+        opacity: db == 0 ? 0.7 : 0.45;
+        Text {
+            x: -root.gutter-left + 4px;
+            y: -self.height / 2;
+            width: root.gutter-left - 10px;
+            horizontal-alignment: right;
+            text: (db > 0 ? "+" : "") + db + " dB";
+            font-size: Theme.caption-size;
+            color: Theme.on-surface-variant;
+        }
+    }
+    // The curve: filled against 0 dB, then the line.
+    Path {
+        x: root.gutter-left;
+        y: 8px;
+        width: root.plot-w;
+        height: root.plot-h;
+        viewbox-width: 1000;
+        viewbox-height: 300;
+        commands: root.curve-fill;
+        fill: Theme.art.transparentize(0.82);
+        opacity: root.enabled ? 1 : 0.4;
+    }
+    Path {
+        x: root.gutter-left;
+        y: 8px;
+        width: root.plot-w;
+        height: root.plot-h;
+        viewbox-width: 1000;
+        viewbox-height: 300;
+        commands: root.curve;
+        stroke: Theme.art;
+        stroke-width: 2.5px;
+        opacity: root.enabled ? 1 : 0.4;
+        accessible-role: image;
+        accessible-label: "Equalizer response curve";
+    }
+    // Bands at their frequency.
+    for b[i] in root.bands: BandHandle {
+        x: root.gutter-left + b.x * root.plot-w - self.width / 2;
+        y: 8px;
+        width: max(16px, min(56px, root.column));
+        height: root.plot-h;
+        plot-height: root.plot-h;
+        band: b;
+        min-db: root.min-db;
+        max-db: root.max-db;
+        active: root.enabled;
+        show-value: root.bands.length <= 10 && b.gain != 0;
+        changed(v) => { root.band-changed(i, v); }
+        hovering(h) => { root.hovered = h ? i : (root.hovered == i ? -1 : root.hovered); }
+    }
+    Text {
+        x: 4px;
+        y: root.height - root.gutter-bottom + 4px;
+        width: root.gutter-left - 10px;
+        horizontal-alignment: right;
+        text: "Hz";
+        font-size: Theme.caption-size;
+        color: Theme.on-surface-variant;
+    }
+    // Frequency labels (every other one when crowded).
+    for b[i] in root.bands: Text {
+        x: root.gutter-left + b.x * root.plot-w - 30px;
+        y: root.height - root.gutter-bottom + 4px;
+        width: 60px;
+        horizontal-alignment: center;
+        text: b.label;
+        visible: root.bands.length <= 15 || Math.mod(i, 2) == 0 || root.hovered == i;
+        font-size: Theme.caption-size;
+        font-weight: root.hovered == i ? 700 : 400;
+        color: root.hovered == i ? Theme.on-surface : Theme.on-surface-variant;
+    }
+    // Off: the curve dims and a note says so (edits still apply when on).
+    if !root.enabled: Rectangle {
+        x: root.gutter-left + 8px;
+        y: 14px;
+        width: off.preferred-width + 20px;
+        height: off.preferred-height + 10px;
+        border-radius: self.height / 2;
+        background: Theme.surface-high;
+        off := Text {
+            text: "Equalizer off: turn it on to hear changes";
+            font-size: Theme.caption-size;
+            color: Theme.on-surface-variant;
+        }
+    }
+}

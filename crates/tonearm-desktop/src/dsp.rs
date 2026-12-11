@@ -1,9 +1,9 @@
 //! Sound page controller: turns [`DspState`] into the `DspUi` global and UI
 //! edits (by key) back into facade calls. Every edit applies at once.
 
-use crate::{AppWindow, BandRow, ChoiceParam, DspSection, DspUi, FlagParam, NumParam, PeqRow};
+use crate::{AppWindow, ChoiceParam, DspSection, DspUi, EqBand, FlagParam, NumParam, PeqRow};
 use crate::{State, model};
-use slint::{ComponentHandle, ModelRc, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::sync::Arc;
 use tonearm_app::dsp::{DspState, ProfileStatus, eq_curve};
 use tonearm_core::dsp::biquad::FilterKind;
@@ -533,6 +533,20 @@ pub(crate) fn sections(s: &DspState) -> Vec<DspSection> {
     ]
 }
 
+/// Position of `hz` on the 20 Hz–20 kHz log axis of the curve (0–1).
+fn log_x(hz: f32) -> f32 {
+    let (lo, hi) = (20f32.log10(), 20_000f32.log10());
+    ((hz.max(20.0).log10() - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+/// The curve closed along the 0 dB line, for the filled area.
+pub(crate) fn curve_fill(curve: &str) -> String {
+    if curve.is_empty() {
+        return String::new();
+    }
+    format!("{curve} L 1000 150 L 0 150 Z")
+}
+
 /// The response curve as an SVG path in a 1000 × 300 box (±15 dB).
 pub(crate) fn curve_path(cfg: &DspConfig) -> String {
     let pts = eq_curve(cfg, 200);
@@ -554,19 +568,28 @@ fn fmt_num(v: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-fn bands(c: &DspConfig) -> Vec<BandRow> {
+fn bands(c: &DspConfig) -> Vec<EqBand> {
     c.graphic
         .bands()
         .iter()
         .enumerate()
-        .map(|(i, f)| BandRow {
-            label: if *f >= 1000.0 {
+        .map(|(i, f)| {
+            let label = if *f >= 1000.0 {
                 format!("{}k", fmt_num(f / 1000.0))
             } else {
                 fmt_num(*f)
+            };
+            EqBand {
+                freq: if *f >= 1000.0 {
+                    format!("{label}Hz")
+                } else {
+                    format!("{label} Hz")
+                }
+                .into(),
+                label: label.into(),
+                gain: c.graphic.gains_db.get(i).copied().unwrap_or(0.0),
+                x: log_x(*f),
             }
-            .into(),
-            gain: c.graphic.gains_db.get(i).copied().unwrap_or(0.0),
         })
         .collect()
 }
@@ -605,7 +628,9 @@ fn profile_text(s: &DspState) -> String {
 /// widget being dragged is not rebuilt.
 fn apply_light(w: &AppWindow, s: &DspState) {
     let g = w.global::<DspUi>();
-    g.set_curve(curve_path(&s.config).into());
+    let curve = curve_path(&s.config);
+    g.set_curve_fill(curve_fill(&curve).into());
+    g.set_curve(curve.into());
     g.set_profile_text(profile_text(s).into());
 }
 
@@ -855,7 +880,31 @@ pub(crate) fn wire(st: &Arc<State>, w: &AppWindow) {
             })
         },
     );
-    g.on_band(move |i, v| h((i, v)));
+    let ui = w.as_weak();
+    g.on_band(move |i, v| {
+        h((i, v));
+        // Keep the handle where it was released: only this row changes, so
+        // the band being edited is not rebuilt.
+        if let Some(w) = ui.upgrade() {
+            let rows = w.global::<DspUi>().get_bands();
+            if let Some(mut r) = rows.row_data(i as usize) {
+                r.gain = v;
+                rows.set_row_data(i as usize, r);
+            }
+        }
+    });
+    let h = handler(
+        st,
+        w,
+        |_| true,
+        |st, _: &()| {
+            edit_config(st, |c| {
+                c.graphic.gains_db.iter_mut().for_each(|g| *g = 0.0);
+                Ok(())
+            })
+        },
+    );
+    g.on_eq_flat(move || h(()));
     let h = handler(
         st,
         w,

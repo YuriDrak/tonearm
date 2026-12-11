@@ -5,7 +5,7 @@
 // tests/ui_*.rs use: extend it, do not rename.
 
 import { LineEdit, Palette } from "std-widgets.slint";
-import { DspPage, DspUi, DspSection, FlagParam, ChoiceParam, NumParam, BandRow, PeqRow } from "dsp.slint";
+import { DspPage, DspUi, DspSection, FlagParam, ChoiceParam, NumParam, EqBand, PeqRow } from "dsp.slint";
 import { Theme } from "theme.slint";
 import { AlbumRow, ArtistRow, TrackRow, QueueRow, SourceRow, PlaylistRow, DeviceRow } from "types.slint";
 import { NavItem, IconButton, Toast, Eyebrow } from "components/controls.slint";
@@ -13,7 +13,7 @@ import { HomePage, AlbumsPage, ArtistsPage, TracksPage, PlaylistsPage } from "pa
 import { SourcesPage, DevicesPage, SettingsPage } from "pages/system.slint";
 import { PlayerBar, QueuePanel, NowPlaying } from "pages/player.slint";
 
-export { DspUi, DspSection, FlagParam, ChoiceParam, NumParam, BandRow, PeqRow, Theme }
+export { DspUi, DspSection, FlagParam, ChoiceParam, NumParam, EqBand, PeqRow, Theme }
 export { AlbumRow, ArtistRow, TrackRow, QueueRow, SourceRow, PlaylistRow, DeviceRow }
 
 export component AppWindow inherits Window {

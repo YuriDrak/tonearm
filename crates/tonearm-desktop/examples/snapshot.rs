@@ -284,6 +284,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         w.invoke_show_sound();
         render(&window, &out.join(format!("11-sound-{tag}.png")));
+        {
+            let g = w.global::<tonearm_desktop::DspUi>();
+            g.invoke_flag("graphic.enabled".into(), true);
+            for (i, db) in [
+                (0, 4.0),
+                (1, 3.0),
+                (2, 1.5),
+                (5, -2.5),
+                (7, 2.0),
+                (8, 3.5),
+                (9, 5.0),
+            ] {
+                g.invoke_band(i, db);
+            }
+            render(&window, &out.join(format!("11b-eq-on-{tag}.png")));
+            g.invoke_eq_flat();
+            g.invoke_flag("graphic.enabled".into(), false);
+        }
     }
     // Narrow window (rail) and 200 % text.
     theme.set_scheme(1);
