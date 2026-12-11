@@ -1,0 +1,76 @@
+// Design tokens (docs/desktop-ui.md §2). Components take every colour,
+// size and duration from here; nothing else holds raw values.
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    // 0 follows the system, 1 light, 2 dark.
+    in-out property <int> scheme: 0;
+    // Reduced motion: every duration becomes 0 and the groove lies flat.
+    in-out property <bool> reduce-motion: false;
+    // The current cover's colour (set from Rust); `has-art` false = brand amber.
+    in property <color> art-light: #8A4B12;
+    in property <color> art-dark: #F2B677;
+    in property <bool> has-art: false;
+
+    out property <bool> dark: scheme == 2 || (scheme == 0 && Palette.color-scheme == ColorScheme.dark);
+
+    // ---- colour roles ----
+    out property <color> surface: dark ? #16130F : #FBF7F2;
+    out property <color> surface-low: dark ? #1E1A16 : #F5EFE7;
+    out property <color> surface-container: dark ? #26211C : #EFE7DD;
+    out property <color> surface-high: dark ? #302A24 : #E8DFD3;
+    out property <color> surface-highest: dark ? #3B342D : #E0D5C7;
+    out property <color> on-surface: dark ? #EDE3D9 : #1F1A15;
+    out property <color> on-surface-variant: dark ? #BFB2A4 : #5E544A;
+    out property <color> outline: dark ? #8A7E72 : #8F8377;
+    out property <color> outline-variant: dark ? #4A423A : #D3C7B9;
+    out property <color> primary: dark ? #F2B677 : #8A4B12;
+    out property <color> on-primary: dark ? #4A2800 : #FFFFFF;
+    out property <color> primary-container: dark ? #6B3A08 : #FFDCC0;
+    out property <color> on-primary-container: dark ? #FFDCC0 : #2E1500;
+    out property <color> error: dark ? #F2B8B5 : #B3261E;
+    out property <color> success: dark ? #8FD49A : #1F7A35;
+    // Accent from the art (falls back to primary).
+    out property <color> art: !has-art ? primary : (dark ? art-dark : art-light);
+    out property <color> on-art: dark ? #16130F : #FFFFFF;
+    out property <color> scrim: dark ? #000000A0 : #1F1A1560;
+
+    // ---- type: one base size × the user's text scale (100–200 %) ----
+    in-out property <length> base-size: 16px;
+    in-out property <float> text-scale: 1.0;
+    out property <length> rem: base-size * text-scale;
+    out property <length> display-size: rem * 2.25;
+    out property <length> headline-size: rem * 1.5;
+    out property <length> title-size: rem * 1.0;
+    out property <length> body-size: rem * 0.875;
+    out property <length> label-size: rem * 0.8125;
+    out property <length> caption-size: rem * 0.75;
+    out property <length> eyebrow-size: rem * 0.6875;
+    // Two-line list rows grow with the text.
+    out property <length> row-height: max(52px, body-size * 1.35 + caption-size * 1.35 + 14px);
+    out property <length> nav-height: max(40px, body-size * 1.4 + 14px);
+    // Set at start-up from the system (fc-match on Linux, Georgia on Windows).
+    in-out property <string> serif: "Noto Serif";
+
+    // ---- shape ----
+    out property <length> radius-xs: 4px;
+    out property <length> radius-sm: 8px;
+    out property <length> radius-md: 12px;
+    out property <length> radius-lg: 16px;
+    out property <length> radius-xl: 28px;
+
+    // ---- spacing ----
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 8px;
+    out property <length> space-md: 12px;
+    out property <length> space-lg: 16px;
+    out property <length> space-xl: 24px;
+    out property <length> space-xxl: 32px;
+    out property <length> space-hero: 48px;
+
+    // ---- motion ----
+    out property <duration> fast: reduce-motion ? 0ms : 150ms;
+    out property <duration> medium: reduce-motion ? 0ms : 250ms;
+    out property <duration> slow: reduce-motion ? 0ms : 400ms;
+}

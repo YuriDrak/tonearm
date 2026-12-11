@@ -23,6 +23,8 @@ use tonearm_remote::DeviceId;
 slint::include_modules!();
 
 mod dsp;
+mod palette;
+mod prefs;
 
 /// Formats milliseconds as `m:ss` or `h:mm:ss`.
 fn fmt_ms(ms: u64) -> String {
@@ -49,6 +51,10 @@ struct State {
     scanning: AtomicBool,
     /// The item whose cover is shown in the now-playing bar.
     np_art_key: Mutex<String>,
+    /// "Most played" on Home (index → track).
+    top_tracks: Mutex<Vec<Track>>,
+    /// Album order: 0 artist, 1 title, 2 year, 3 recently added.
+    album_sort: std::sync::atomic::AtomicI32,
 }
 
 impl State {
@@ -160,42 +166,110 @@ fn show_tracks(st: &Arc<State>, w: &AppWindow, title: String, tracks: Vec<Track>
     w.set_tracks_all(title == ALL_TRACKS);
     w.set_tracks_title(title.into());
     *st.tracks.lock().unwrap() = tracks;
+    if w.get_page() != 2 {
+        w.set_back_page(w.get_page());
+    }
+    w.set_detail_kind(0);
+    w.set_detail_subtitle(SharedString::default());
+    w.set_detail_art(slint::Image::default());
+    w.set_detail_albums(model(Vec::new()));
     w.set_page(2);
+}
+
+/// Detail header over the track list (album, artist or playlist).
+fn show_detail(w: &AppWindow, kind: i32, subtitle: String, art: Option<PathBuf>) {
+    w.set_detail_kind(kind);
+    w.set_detail_subtitle(subtitle.into());
+    w.set_detail_art(
+        art.and_then(|p| slint::Image::load_from_path(&p).ok())
+            .unwrap_or_default(),
+    );
+}
+
+fn album_row(a: tonearm_core::model::Album) -> AlbumRow {
+    AlbumRow {
+        id: a.id.0 as i32,
+        title: a.title.into(),
+        artist: a.artist_display.into(),
+        detail: format!(
+            "{}{} tracks",
+            a.year.map(|y| format!("{y} · ")).unwrap_or_default(),
+            a.track_count
+        )
+        .into(),
+        art: slint::Image::default(),
+    }
+}
+
+fn album_sort(i: i32) -> (AlbumSort, SortOrder) {
+    match i {
+        1 => (AlbumSort::Title, SortOrder::Asc),
+        2 => (AlbumSort::Year, SortOrder::Desc),
+        3 => (AlbumSort::DateAdded, SortOrder::Desc),
+        _ => (AlbumSort::Artist, SortOrder::Asc),
+    }
+}
+
+/// Home: recently played and added albums, most played tracks.
+fn load_home(st: &Arc<State>, ui: &Ui) {
+    let core = st.core.clone();
+    let core2 = st.core.clone();
+    let st2 = st.clone();
+    background(
+        ui,
+        move || {
+            let lib = core.library();
+            let played = lib.recently_played_albums(12).unwrap_or_default();
+            let added = lib
+                .albums(
+                    &LibraryFilter::default(),
+                    AlbumSort::DateAdded,
+                    SortOrder::Desc,
+                    Page::new(0, 16),
+                )
+                .unwrap_or_default();
+            let top = lib.most_played_tracks(8).unwrap_or_default();
+            (played, added, top)
+        },
+        move |w, (played, added, top)| {
+            let played: Vec<AlbumRow> = played.into_iter().map(album_row).collect();
+            let added: Vec<AlbumRow> = added.into_iter().map(album_row).collect();
+            let ids: Vec<i64> = played
+                .iter()
+                .chain(added.iter())
+                .map(|r| i64::from(r.id))
+                .collect();
+            w.set_recent_played(model(played));
+            w.set_recent_added(model(added));
+            w.set_top_tracks(model(track_rows(&top, false)));
+            *st2.top_tracks.lock().unwrap() = top;
+            load_album_art(&core2, &w.as_weak(), ids);
+        },
+    );
 }
 
 fn load_albums(st: &Arc<State>, ui: &Ui) {
     let core = st.core.clone();
     let core2 = st.core.clone();
+    let sort = st.album_sort.load(Ordering::SeqCst);
+    if let Some(w) = ui.upgrade() {
+        w.set_album_sort(sort);
+        w.set_loading(true);
+    }
     background(
         ui,
         move || {
+            let (by, order) = album_sort(sort);
             all_pages(|p| {
-                core.library().albums(
-                    &LibraryFilter::default(),
-                    AlbumSort::Artist,
-                    SortOrder::Asc,
-                    p,
-                )
+                core.library()
+                    .albums(&LibraryFilter::default(), by, order, p)
             })
         },
         move |w, albums| {
-            let rows: Vec<AlbumRow> = albums
-                .into_iter()
-                .map(|a| AlbumRow {
-                    id: a.id.0 as i32,
-                    title: a.title.into(),
-                    artist: a.artist_display.into(),
-                    detail: format!(
-                        "{}{} tracks",
-                        a.year.map(|y| format!("{y} · ")).unwrap_or_default(),
-                        a.track_count
-                    )
-                    .into(),
-                    art: slint::Image::default(),
-                })
-                .collect();
+            let rows: Vec<AlbumRow> = albums.into_iter().map(album_row).collect();
             let ids: Vec<i64> = rows.iter().map(|r| i64::from(r.id)).collect();
             w.set_albums(model(rows));
+            w.set_loading(false);
             load_album_art(&core2, &w.as_weak(), ids);
         },
     );
@@ -217,6 +291,7 @@ fn refresh_np_art(st: &State, w: &AppWindow, uid: Option<String>) {
     }
     if uid.is_none() {
         w.set_np_art(slint::Image::default());
+        palette::apply(w, &slint::Image::default());
         return;
     }
     let core = st.core.clone();
@@ -230,10 +305,11 @@ fn refresh_np_art(st: &State, w: &AppWindow, uid: Option<String>) {
         None => core.current_art(256),
     };
     let apply = |w: AppWindow, p: Option<PathBuf>| {
-        w.set_np_art(
-            p.and_then(|p| slint::Image::load_from_path(&p).ok())
-                .unwrap_or_default(),
-        );
+        let img = p
+            .and_then(|p| slint::Image::load_from_path(&p).ok())
+            .unwrap_or_default();
+        palette::apply(&w, &img);
+        w.set_np_art(img);
     };
     background(&ui, fetch, apply);
 }
@@ -248,7 +324,7 @@ fn load_album_art(core: &Arc<AppCore>, ui: &Ui, ids: Vec<i64>) {
             let found: Vec<(i64, PathBuf)> = chunk
                 .iter()
                 .filter_map(|id| {
-                    core.album_art(tonearm_core::AlbumId(*id), 128)
+                    core.album_art(tonearm_core::AlbumId(*id), 320)
                         .map(|p| (*id, p))
                 })
                 .collect();
@@ -258,7 +334,101 @@ fn load_album_art(core: &Arc<AppCore>, ui: &Ui, ids: Vec<i64>) {
             let ui = ui.clone();
             let apply = move || {
                 let Some(w) = ui.upgrade() else { return };
-                let rows = w.get_albums();
+                let images: Vec<(i64, slint::Image)> = found
+                    .iter()
+                    .filter_map(|(id, p)| slint::Image::load_from_path(p).ok().map(|i| (*id, i)))
+                    .collect();
+                for rows in [
+                    w.get_albums(),
+                    w.get_recent_played(),
+                    w.get_recent_added(),
+                    w.get_detail_albums(),
+                ] {
+                    for i in 0..rows.row_count() {
+                        let Some(mut row) = rows.row_data(i) else {
+                            continue;
+                        };
+                        if let Some((_, img)) =
+                            images.iter().find(|(id, _)| *id == i64::from(row.id))
+                        {
+                            row.art = img.clone();
+                            rows.set_row_data(i, row);
+                        }
+                    }
+                }
+            };
+            if inline {
+                apply();
+            } else {
+                let _ = slint::invoke_from_event_loop(apply);
+            }
+        }
+    };
+    if inline {
+        job();
+    } else {
+        std::thread::spawn(job);
+    }
+}
+
+fn load_artists(st: &Arc<State>, ui: &Ui) {
+    let core = st.core.clone();
+    let core2 = st.core.clone();
+    background(
+        ui,
+        move || {
+            all_pages(|p| {
+                core.library()
+                    .artists(&LibraryFilter::default(), SortOrder::Asc, p)
+            })
+        },
+        move |w, artists| {
+            let ids: Vec<i64> = artists.iter().map(|a| a.id.0).collect();
+            let rows = artists
+                .into_iter()
+                .map(|a| ArtistRow {
+                    id: a.id.0 as i32,
+                    name: a.name.into(),
+                    detail: match a.album_count {
+                        1 => "1 album".to_owned(),
+                        n => format!("{n} albums"),
+                    }
+                    .into(),
+                    art: slint::Image::default(),
+                })
+                .collect();
+            w.set_artists(model(rows));
+            load_artist_art(&core2, &w.as_weak(), ids);
+        },
+    );
+}
+
+/// Artist portraits: the cover of each artist's first album.
+fn load_artist_art(core: &Arc<AppCore>, ui: &Ui, ids: Vec<i64>) {
+    let core = core.clone();
+    let ui = ui.clone();
+    let inline = INLINE.load(Ordering::SeqCst);
+    let job = move || {
+        for chunk in ids.chunks(24) {
+            let found: Vec<(i64, PathBuf)> = chunk
+                .iter()
+                .filter_map(|id| {
+                    let album = core
+                        .library()
+                        .artist_albums(ArtistId(*id))
+                        .ok()?
+                        .into_iter()
+                        .next()?;
+                    core.album_art(album.id, 320).map(|p| (*id, p))
+                })
+                .collect();
+            if found.is_empty() {
+                continue;
+            }
+            let ui = ui.clone();
+            let apply = move || {
+                let Some(w) = ui.upgrade() else { return };
+                let rows = w.get_artists();
                 for i in 0..rows.row_count() {
                     let Some(mut row) = rows.row_data(i) else {
                         continue;
@@ -283,30 +453,6 @@ fn load_album_art(core: &Arc<AppCore>, ui: &Ui, ids: Vec<i64>) {
     } else {
         std::thread::spawn(job);
     }
-}
-
-fn load_artists(st: &Arc<State>, ui: &Ui) {
-    let core = st.core.clone();
-    background(
-        ui,
-        move || {
-            all_pages(|p| {
-                core.library()
-                    .artists(&LibraryFilter::default(), SortOrder::Asc, p)
-            })
-        },
-        |w, artists| {
-            let rows = artists
-                .into_iter()
-                .map(|a| ArtistRow {
-                    id: a.id.0 as i32,
-                    name: a.name.into(),
-                    detail: format!("{} albums · {} tracks", a.album_count, a.track_count).into(),
-                })
-                .collect();
-            w.set_artists(model(rows));
-        },
-    );
 }
 
 fn refresh_sources(st: &State, w: &AppWindow) {
@@ -454,6 +600,11 @@ fn apply_player(st: &State, w: &AppWindow, with_queue: bool) {
             .unwrap_or_default()
             .into(),
     );
+    w.set_np_album(
+        item.and_then(|i| i.meta.album.clone())
+            .unwrap_or_default()
+            .into(),
+    );
     w.set_playing(matches!(
         s.playback,
         Playback::Playing | Playback::Buffering
@@ -596,6 +747,7 @@ fn refresh_devices(st: &Arc<State>, ui: &Ui) {
                         paired: d.paired,
                         hub: d.is_hub,
                         controllable: d.paired && !d.is_hub && d.id.is_some(),
+                        in_hub: d.in_hub,
                     }
                 })
                 .collect();
@@ -706,7 +858,64 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
     });
     on!(st, ui, on_show_queue, |w| {
         apply_player(st, &w, true);
-        w.set_page(3);
+        w.set_queue_open(true);
+    });
+    on!(st, ui, on_show_home, |w| {
+        w.set_page(8);
+        load_home(st, &ui);
+    });
+    on!(st, ui, on_show_settings, |w| {
+        w.set_page(9);
+    });
+    on!(st, ui, on_set_album_sort, |w, sort| {
+        st.album_sort.store(sort, Ordering::SeqCst);
+        save_prefs(st, &w);
+        load_albums(st, &ui);
+    });
+    on!(st, ui, on_play_album, |w, id| {
+        let core = st.core.clone();
+        let st2 = st.clone();
+        let _ = w;
+        background(
+            &ui,
+            move || core.library().album(AlbumId(i64::from(id))),
+            move |w, r| match r {
+                Ok(d) => play_tracks(&st2, &w, &d.tracks, 0),
+                Err(e) => w.set_status(e.to_string().into()),
+            },
+        );
+    });
+    on!(st, ui, on_play_top_track, |w, i| {
+        let tracks = st.top_tracks.lock().unwrap().clone();
+        play_tracks(st, &w, &tracks, i as usize);
+    });
+    on!(st, ui, on_queue_all, |w| {
+        let tracks = st.tracks.lock().unwrap().clone();
+        if !tracks.is_empty() {
+            enqueue(st, &w, &tracks, false);
+            w.set_status(format!("Added {} tracks to the queue", tracks.len()).into());
+        }
+    });
+    on!(st, ui, on_appearance_changed, |w| {
+        save_prefs(st, &w);
+    });
+    on!(st, ui, on_remove_from_hub, |w, id| {
+        let (Some(r), Some(id)) = (st.remote.clone(), DeviceId::parse(&id)) else {
+            return;
+        };
+        let (st2, ui2) = (st.clone(), ui.clone());
+        let _ = w;
+        background(
+            &ui,
+            move || r.remove_from_hub(&id),
+            move |w, res| {
+                match res {
+                    Ok(()) => w.set_status("Removed from the hub".into()),
+                    Err(e) => w.set_status(format!("Cannot remove: {e}").into()),
+                }
+                refresh_devices(&st2, &ui2);
+            },
+        );
     });
     on!(st, ui, on_show_folders, |w| {
         refresh_folders(st, &w);
@@ -719,11 +928,32 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
         let _ = w;
         background(
             &ui,
-            move || core.library().album(AlbumId(i64::from(id))),
+            move || {
+                let d = core.library().album(AlbumId(i64::from(id)))?;
+                let art = core.album_art(d.album.id, 512);
+                Ok::<_, tonearm_library::LibraryError>((d, art))
+            },
             move |w, r| match r {
-                Ok(d) => {
-                    let title = format!("{} — {}", d.album.title, d.album.artist_display);
+                Ok((d, art)) => {
+                    let a = &d.album;
+                    let total: u64 = d.tracks.iter().filter_map(|t| t.duration_ms).sum();
+                    let subtitle = [
+                        Some(a.artist_display.clone()),
+                        a.year.map(|y| y.to_string()),
+                        Some(match d.tracks.len() {
+                            1 => "1 track".to_owned(),
+                            n => format!("{n} tracks"),
+                        }),
+                        (total > 0).then(|| fmt_ms(total)),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    let title = a.title.clone();
                     show_tracks(&st2, &w, title, d.tracks, true);
+                    show_detail(&w, 1, subtitle, art);
                 }
                 Err(e) => w.set_status(e.to_string().into()),
             },
@@ -738,10 +968,35 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
             .find(|a| a.id == id)
             .map(|a| a.name.to_string())
             .unwrap_or_default();
+        let core2 = st.core.clone();
         background(
             &ui,
-            move || all_pages(|p| core.library().artist_tracks(ArtistId(i64::from(id)), p)),
-            move |w, tracks| show_tracks(&st2, &w, name, tracks, false),
+            move || {
+                let artist = ArtistId(i64::from(id));
+                let tracks = all_pages(|p| core.library().artist_tracks(artist, p));
+                let albums = core.library().artist_albums(artist).unwrap_or_default();
+                let art = albums.first().and_then(|a| core.album_art(a.id, 512));
+                (tracks, albums, art)
+            },
+            move |w, (tracks, albums, art)| {
+                let subtitle = format!(
+                    "{} · {}",
+                    match albums.len() {
+                        1 => "1 album".to_owned(),
+                        n => format!("{n} albums"),
+                    },
+                    match tracks.len() {
+                        1 => "1 track".to_owned(),
+                        n => format!("{n} tracks"),
+                    }
+                );
+                let rows: Vec<AlbumRow> = albums.into_iter().map(album_row).collect();
+                let ids: Vec<i64> = rows.iter().map(|r| i64::from(r.id)).collect();
+                show_tracks(&st2, &w, name, tracks, false);
+                show_detail(&w, 2, subtitle, art);
+                w.set_detail_albums(model(rows));
+                load_album_art(&core2, &w.as_weak(), ids);
+            },
         );
     });
     on!(st, ui, on_search, |w, text| {
@@ -956,12 +1211,17 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
             move |w, r| match r {
                 Ok((p, tracks)) => {
                     let missing = p.entries as usize - tracks.len();
-                    let title = if missing > 0 {
-                        format!("{} ({missing} not in library)", p.name)
-                    } else {
-                        p.name
-                    };
-                    show_tracks(&st2, &w, title, tracks, false);
+                    let total: u64 = tracks.iter().filter_map(|t| t.duration_ms).sum();
+                    let mut subtitle = format!("{} tracks · {}", tracks.len(), fmt_ms(total));
+                    if missing > 0 {
+                        subtitle.push_str(&format!(" · {missing} not in the library"));
+                    }
+                    let art = tracks
+                        .iter()
+                        .find_map(|t| t.album_id)
+                        .and_then(|a| st2.core.album_art(a, 512));
+                    show_tracks(&st2, &w, p.name, tracks, false);
+                    show_detail(&w, 3, subtitle, art);
                 }
                 Err(e) => w.set_status(e.to_string().into()),
             },
@@ -1147,6 +1407,29 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
     });
 }
 
+/// The system's serif face for display titles.
+fn serif_family() -> Option<String> {
+    if cfg!(windows) {
+        return Some("Georgia".into());
+    }
+    if cfg!(target_os = "macos") {
+        return Some("New York".into());
+    }
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", "serif"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+fn save_prefs(st: &State, w: &AppWindow) {
+    let p = prefs::Prefs::from_window(w, st.album_sort.load(Ordering::SeqCst));
+    if let Err(e) = p.save(st.core.data_dir()) {
+        tracing::warn!(error = %e, "saving UI preferences failed");
+    }
+}
+
 /// Forwards player events to the UI thread (coalesced).
 fn watch_player(st: &Arc<State>, ui: &Ui) {
     let mut rx = tonearm_remote::backend::PlayerBackend::subscribe(st.core.player().as_ref());
@@ -1228,8 +1511,15 @@ pub fn build(
         tracks: Mutex::new(Vec::new()),
         scanning: AtomicBool::new(false),
         np_art_key: Mutex::new(String::new()),
+        top_tracks: Mutex::new(Vec::new()),
+        album_sort: std::sync::atomic::AtomicI32::new(prefs::load(core.data_dir()).album_sort),
     });
     let w = AppWindow::new()?;
+    w.set_version(env!("CARGO_PKG_VERSION").into());
+    if let Some(f) = serif_family() {
+        w.global::<Theme>().set_serif(f.into());
+    }
+    prefs::load(core.data_dir()).apply(&w);
     wire(&st, &w);
     dsp::wire(&st, &w);
     let ui = w.as_weak();
@@ -1258,6 +1548,8 @@ pub fn build(
         refresh_sources(&st, &w);
         w.set_page(4);
     } else {
+        w.set_page(8);
+        load_home(&st, &ui);
         load_albums(&st, &ui);
         load_artists(&st, &ui);
         if !INLINE.load(Ordering::SeqCst) {

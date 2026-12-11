@@ -1,0 +1,341 @@
+// "This device" pages: Sources, Devices, Settings.
+
+import { LineEdit, ComboBox, Switch, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SourceRow, DeviceRow } from "../types.slint";
+import { PillButton, ButtonKind, IconButton, Chip, Eyebrow, SectionTitle, Muted } from "../components/controls.slint";
+import { PageHeader } from "library.slint";
+
+// A grouped block on surface-low (no dividers, no shadows).
+export component Group inherits Rectangle {
+    in property <string> title;
+    background: Theme.surface-low;
+    border-radius: Theme.radius-lg;
+    VerticalLayout {
+        padding: Theme.space-xl;
+        spacing: Theme.space-md;
+        if root.title != "": SectionTitle { text: root.title; }
+        @children
+    }
+}
+
+component FieldLabel inherits Text {
+    font-size: Theme.label-size;
+    font-weight: 600;
+    color: Theme.on-surface-variant;
+}
+
+export component SourcesPage inherits Rectangle {
+    in property <[string]> folders;
+    in property <[SourceRow]> sources;
+    in property <[string]> source-kinds;
+    in property <bool> busy;
+    in property <length> gutter;
+    callback add-folder(string);
+    callback rescan(bool);
+    callback add-source(int, string, string, string, string);
+    callback sync-source(int, bool);
+    callback remove-source(int);
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            padding-bottom: Theme.space-xxl;
+            PageHeader {
+                eyebrow: "THIS DEVICE";
+                title: "Sources";
+                gutter: root.gutter;
+            }
+            VerticalLayout {
+                padding-left: root.gutter;
+                padding-right: root.gutter;
+                spacing: Theme.space-xl;
+                Group {
+                    title: "Folders on this computer";
+                    if root.folders.length == 0: Muted { text: "No folders yet. Add the folder that holds your music."; wrap: word-wrap; }
+                    for f in root.folders: HorizontalLayout {
+                        spacing: Theme.space-md;
+                        Image {
+                            source: @image-url("../icons/folder-open.svg");
+                            width: 18px;
+                            height: 18px;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.on-surface-variant;
+                        }
+                        Text { text: f; font-size: Theme.body-size; color: Theme.on-surface; vertical-alignment: center; overflow: elide; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        folder := LineEdit {
+                            horizontal-stretch: 1;
+                            placeholder-text: "/path/to/music";
+                            accepted => { root.add-folder(self.text); self.text = ""; }
+                        }
+                        PillButton {
+                            text: "Add and scan";
+                            enabled: folder.text != "";
+                            clicked => { root.add-folder(folder.text); folder.text = ""; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        alignment: start;
+                        PillButton { text: "Scan for changes"; kind: ButtonKind.tonal; enabled: !root.busy; clicked => { root.rescan(false); } }
+                        PillButton { text: "Full rescan"; kind: ButtonKind.text; enabled: !root.busy; clicked => { root.rescan(true); } }
+                    }
+                }
+                Group {
+                    title: "Servers";
+                    if root.sources.length == 0: Muted { text: "Navidrome (or any Subsonic server) and Jellyfin are supported."; wrap: word-wrap; }
+                    for s in root.sources: HorizontalLayout {
+                        spacing: Theme.space-md;
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: Theme.primary-container;
+                            Image {
+                                source: @image-url("../icons/server.svg");
+                                width: 20px;
+                                height: 20px;
+                                colorize: Theme.on-primary-container;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text { text: s.name; font-size: Theme.body-size; font-weight: 600; color: Theme.on-surface; overflow: elide; }
+                            Text { text: s.detail; font-size: Theme.caption-size; color: Theme.on-surface-variant; overflow: elide; }
+                        }
+                        PillButton { y: (parent.height - self.height) / 2; text: "Sync"; kind: ButtonKind.tonal; clicked => { root.sync-source(s.id, false); } }
+                        PillButton { y: (parent.height - self.height) / 2; text: "Full sync"; kind: ButtonKind.text; clicked => { root.sync-source(s.id, true); } }
+                        PillButton { y: (parent.height - self.height) / 2; text: "Remove"; kind: ButtonKind.text; danger: true; clicked => { root.remove-source(s.id); } }
+                    }
+                }
+                Group {
+                    title: "Add a server";
+                    GridLayout {
+                        spacing: Theme.space-md;
+                        Row {
+                            FieldLabel { text: "Type"; vertical-alignment: center; }
+                            kind := ComboBox { model: root.source-kinds; current-index: 0; }
+                        }
+                        Row {
+                            FieldLabel { text: "Name"; vertical-alignment: center; }
+                            sname := LineEdit { placeholder-text: "Home server"; }
+                        }
+                        Row {
+                            FieldLabel { text: "Server address"; vertical-alignment: center; }
+                            surl := LineEdit { placeholder-text: "http://192.168.1.10:4533"; }
+                        }
+                        Row {
+                            FieldLabel { text: "Username"; vertical-alignment: center; }
+                            suser := LineEdit { }
+                        }
+                        Row {
+                            FieldLabel { text: "Password"; vertical-alignment: center; }
+                            spass := LineEdit { input-type: password; }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        PillButton {
+                            text: "Add server";
+                            enabled: surl.text != "" && !root.busy;
+                            clicked => {
+                                root.add-source(kind.current-index, sname.text, surl.text, suser.text, spass.text);
+                                spass.text = "";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DevicesPage inherits Rectangle {
+    in property <bool> remote-enabled;
+    in property <string> my-name;
+    in property <string> my-id;
+    in property <string> pairing-code;
+    in property <string> hub-status;
+    in property <[DeviceRow]> devices;
+    in property <length> gutter;
+    callback allow-pairing();
+    callback pair-device(string, string);
+    callback control-device(string);
+    callback forget-device(string);
+    callback remove-from-hub(string);
+    callback move-to(string);
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            padding-bottom: Theme.space-xxl;
+            PageHeader {
+                eyebrow: "THIS DEVICE";
+                title: "Devices";
+                gutter: root.gutter;
+            }
+            VerticalLayout {
+                padding-left: root.gutter;
+                padding-right: root.gutter;
+                spacing: Theme.space-xl;
+                if !root.remote-enabled: Group {
+                    Muted { text: "Remote control is not available on this device."; }
+                }
+                if root.remote-enabled: HorizontalLayout {
+                    spacing: Theme.space-xl;
+                    Group {
+                        horizontal-stretch: 1;
+                        title: "This computer";
+                        Text { text: root.my-name; font-size: Theme.headline-size; font-family: Theme.serif; color: Theme.on-surface; overflow: elide; }
+                        Muted { text: "ID " + root.my-id; font-size: Theme.caption-size; }
+                        HorizontalLayout {
+                            spacing: Theme.space-lg;
+                            alignment: start;
+                            PillButton { text: "Allow pairing"; kind: ButtonKind.tonal; clicked => { root.allow-pairing(); } }
+                            if root.pairing-code != "": Text {
+                                text: root.pairing-code;
+                                font-size: Theme.headline-size;
+                                font-weight: 700;
+                                letter-spacing: Theme.rem * 0.2;
+                                color: Theme.art;
+                                vertical-alignment: center;
+                                accessible-label: "Pairing code " + root.pairing-code;
+                            }
+                        }
+                        Muted { text: "Hub: " + root.hub-status; wrap: word-wrap; }
+                    }
+                    Group {
+                        horizontal-stretch: 1;
+                        title: "Pair with a device or hub";
+                        addr := LineEdit { placeholder-text: "Address, e.g. 192.168.1.20:47130"; }
+                        code := LineEdit { placeholder-text: "Pairing code"; }
+                        HorizontalLayout {
+                            alignment: end;
+                            PillButton {
+                                text: "Pair";
+                                enabled: addr.text != "" && code.text != "";
+                                clicked => { root.pair-device(addr.text, code.text); code.text = ""; }
+                            }
+                        }
+                    }
+                }
+                if root.remote-enabled: Group {
+                    title: "In this home";
+                    if root.devices.length == 0: Muted { text: "No other devices yet. Pair with your hub or another Tonearm."; wrap: word-wrap; }
+                    for d in root.devices: HorizontalLayout {
+                        spacing: Theme.space-md;
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: d.online ? Theme.primary-container : Theme.surface-high;
+                            Image {
+                                source: d.hub ? @image-url("../icons/radio-tower.svg") : @image-url("../icons/monitor-speaker.svg");
+                                width: 20px;
+                                height: 20px;
+                                colorize: d.online ? Theme.on-primary-container : Theme.on-surface-variant;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: d.name + (d.hub ? " · hub" : "");
+                                font-size: Theme.body-size;
+                                font-weight: 600;
+                                color: Theme.on-surface;
+                                overflow: elide;
+                            }
+                            Text {
+                                // State in words, never colour alone.
+                                text: (d.online ? "Online" : "Offline") + (d.paired ? "" : " · not paired") + (d.detail == "" ? "" : " · " + d.detail);
+                                font-size: Theme.caption-size;
+                                color: d.online ? Theme.success : Theme.on-surface-variant;
+                                overflow: elide;
+                            }
+                        }
+                        if d.controllable: PillButton { y: (parent.height - self.height) / 2; text: "Control"; kind: ButtonKind.tonal; clicked => { root.control-device(d.id); } }
+                        if d.controllable: PillButton { y: (parent.height - self.height) / 2; text: "Play there"; kind: ButtonKind.text; clicked => { root.move-to(d.id); } }
+                        if d.in-hub && !d.hub: PillButton { y: (parent.height - self.height) / 2; text: "Remove from hub"; kind: ButtonKind.text; clicked => { root.remove-from-hub(d.id); } }
+                        if d.paired: PillButton { y: (parent.height - self.height) / 2; text: "Forget"; kind: ButtonKind.text; danger: true; clicked => { root.forget-device(d.id); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    in property <length> gutter;
+    in property <string> version;
+    callback appearance-changed();
+    callback open-sources();
+    callback open-devices();
+    callback open-sound();
+
+    ScrollView {
+        VerticalLayout {
+            alignment: start;
+            padding-bottom: Theme.space-xxl;
+            PageHeader {
+                title: "Settings";
+                gutter: root.gutter;
+            }
+            VerticalLayout {
+                padding-left: root.gutter;
+                padding-right: root.gutter;
+                spacing: Theme.space-xl;
+                Group {
+                    title: "Appearance";
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        alignment: start;
+                        Chip { text: "System"; selected: Theme.scheme == 0; clicked => { Theme.scheme = 0; root.appearance-changed(); } }
+                        Chip { text: "Light"; selected: Theme.scheme == 1; clicked => { Theme.scheme = 1; root.appearance-changed(); } }
+                        Chip { text: "Dark"; selected: Theme.scheme == 2; clicked => { Theme.scheme = 2; root.appearance-changed(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        alignment: start;
+                        Text { text: "Text size"; font-size: Theme.body-size; font-weight: 600; color: Theme.on-surface; vertical-alignment: center; width: 120px; }
+                        Chip { text: "100 %"; selected: Theme.text-scale < 1.1; clicked => { Theme.text-scale = 1.0; root.appearance-changed(); } }
+                        Chip { text: "125 %"; selected: Theme.text-scale >= 1.1 && Theme.text-scale < 1.4; clicked => { Theme.text-scale = 1.25; root.appearance-changed(); } }
+                        Chip { text: "150 %"; selected: Theme.text-scale >= 1.4 && Theme.text-scale < 1.75; clicked => { Theme.text-scale = 1.5; root.appearance-changed(); } }
+                        Chip { text: "200 %"; selected: Theme.text-scale >= 1.75; clicked => { Theme.text-scale = 2.0; root.appearance-changed(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-md;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text { text: "Reduce motion"; font-size: Theme.body-size; font-weight: 600; color: Theme.on-surface; }
+                            Muted { text: "Stops the moving groove and the turning label; panels appear without sliding."; wrap: word-wrap; }
+                        }
+                        Switch {
+                            checked: Theme.reduce-motion;
+                            accessible-label: "Reduce motion";
+                            toggled => { Theme.reduce-motion = self.checked; root.appearance-changed(); }
+                        }
+                    }
+                }
+                Group {
+                    title: "More";
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        alignment: start;
+                        PillButton { text: "Sources"; kind: ButtonKind.tonal; clicked => { root.open-sources(); } }
+                        PillButton { text: "Devices"; kind: ButtonKind.tonal; clicked => { root.open-devices(); } }
+                        PillButton { text: "Sound"; kind: ButtonKind.tonal; clicked => { root.open-sound(); } }
+                    }
+                }
+                Group {
+                    title: "About";
+                    Muted { text: "Tonearm " + root.version + " · MPL-2.0 · icons by Lucide (ISC)"; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+}

@@ -1,66 +1,47 @@
-// Desktop UI. All data comes from Rust (src/main.rs); this file only lays
-// out views and forwards user actions as callbacks.
+// Desktop UI shell (docs/desktop-ui.md). All data comes from Rust
+// (src/lib.rs); this file lays out the sidebar, the pages, the player bar,
+// the queue panel and Now Playing, and forwards user actions as callbacks.
+// The public API (property and callback names) is what src/lib.rs and
+// tests/ui_*.rs use: extend it, do not rename.
 
-import { Button, LineEdit, ListView, Slider, Palette, ScrollView, ComboBox } from "std-widgets.slint";
+import { LineEdit, Palette } from "std-widgets.slint";
 import { DspPage, DspUi, DspSection, FlagParam, ChoiceParam, NumParam, BandRow, PeqRow } from "dsp.slint";
+import { Theme } from "theme.slint";
+import { AlbumRow, ArtistRow, TrackRow, QueueRow, SourceRow, PlaylistRow, DeviceRow } from "types.slint";
+import { NavItem, IconButton, Toast, Eyebrow } from "components/controls.slint";
+import { HomePage, AlbumsPage, ArtistsPage, TracksPage, PlaylistsPage } from "pages/library.slint";
+import { SourcesPage, DevicesPage, SettingsPage } from "pages/system.slint";
+import { PlayerBar, QueuePanel, NowPlaying } from "pages/player.slint";
 
-export { DspUi, DspSection, FlagParam, ChoiceParam, NumParam, BandRow, PeqRow }
-
-export struct AlbumRow { id: int, title: string, artist: string, detail: string, art: image }
-export struct ArtistRow { id: int, name: string, detail: string }
-export struct TrackRow { title: string, artist: string, album: string, duration: string, number: string }
-export struct QueueRow { uid: string, title: string, artist: string, duration: string, current: bool, unavailable: bool }
-export struct SourceRow { id: int, name: string, detail: string }
-export struct PlaylistRow { id: int, name: string, detail: string }
-export struct DeviceRow { id: string, name: string, detail: string, online: bool, paired: bool, hub: bool, controllable: bool }
-
-component NavItem inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected;
-    callback clicked;
-    height: 34px;
-    border-radius: 6px;
-    background: selected ? Palette.accent-background : (ta.has-hover ? Palette.alternate-background : transparent);
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { clicked(); }
-    ta := TouchArea { clicked => { root.clicked(); } }
-    Text {
-        x: 12px;
-        text: root.text;
-        vertical-alignment: center;
-        color: selected ? Palette.accent-foreground : Palette.foreground;
-    }
-}
-
-component RowArea inherits Rectangle {
-    in property <bool> highlighted;
-    callback activated;
-    background: highlighted ? Palette.accent-background.transparentize(60%) : (ta.has-hover ? Palette.alternate-background : transparent);
-    ta := TouchArea { double-clicked => { root.activated(); } }
-}
-
-component SmallButton inherits Button {
-    min-width: 32px;
-}
+export { DspUi, DspSection, FlagParam, ChoiceParam, NumParam, BandRow, PeqRow, Theme }
+export { AlbumRow, ArtistRow, TrackRow, QueueRow, SourceRow, PlaylistRow, DeviceRow }
 
 export component AppWindow inherits Window {
     title: "Tonearm";
-    preferred-width: 1100px;
-    preferred-height: 720px;
-    min-width: 640px;
-    min-height: 420px;
-    background: Palette.background;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 760px;
+    min-height: 520px;
+    background: Theme.surface;
+    default-font-size: Theme.body-size;
+    icon: @image-url("icons/disc-3.svg");
 
-    // 0 albums, 1 artists, 2 tracks (list in `tracks`), 3 queue, 4 folders,
-    // 5 devices, 6 playlists, 7 sound
-    in-out property <int> page: 0;
+    // 0 albums, 1 artists, 2 tracks / detail, 3 queue (opens the panel),
+    // 4 sources, 5 devices, 6 playlists, 7 sound, 8 home, 9 settings
+    in-out property <int> page: 8;
+    // Where Back goes from a detail view.
+    in-out property <int> back-page: 0;
     in property <[AlbumRow]> albums;
     in property <[ArtistRow]> artists;
     in property <[TrackRow]> tracks;
     in property <string> tracks-title: "Tracks";
     // The track list shows the whole library (vs an album, artist or search).
     in property <bool> tracks-all;
+    // Detail header of the track view: 0 none, 1 album, 2 artist, 3 playlist.
+    in property <int> detail-kind;
+    in property <string> detail-subtitle;
+    in property <image> detail-art;
+    in property <[AlbumRow]> detail-albums;
     in property <[QueueRow]> queue;
     in property <[string]> folders;
     in property <[PlaylistRow]> playlists;
@@ -68,9 +49,20 @@ export component AppWindow inherits Window {
     // Kinds offered by the add-source form, in order.
     in property <[string]> source-kinds: ["Navidrome / Subsonic", "Jellyfin"];
     in property <string> status;
+    in property <bool> busy;
+    in property <bool> loading;
+    in property <string> version;
+
+    // Home
+    in property <[AlbumRow]> recent-played;
+    in property <[AlbumRow]> recent-added;
+    in property <[TrackRow]> top-tracks;
+    // Albums: 0 artist, 1 title, 2 year, 3 recently added.
+    in property <int> album-sort;
 
     in property <string> np-title;
     in property <string> np-artist;
+    in property <string> np-album;
     in property <image> np-art;
     in property <bool> playing;
     in property <float> position-ms;
@@ -91,17 +83,33 @@ export component AppWindow inherits Window {
     // Name of the device being controlled; empty = this device.
     in property <string> controlling;
 
+    // View state (UI only).
+    in-out property <bool> queue-open;
+    in-out property <bool> now-playing-open;
+    in-out property <bool> sidebar-collapsed;
+    in-out property <bool> albums-as-list;
+    property <bool> narrow: self.width < 980px;
+    property <bool> rail: sidebar-collapsed || narrow;
+    property <length> gutter: self.width < 1100px ? Theme.space-lg : Theme.space-xxl;
+    property <bool> toast-shown;
+
+    callback show-home();
     callback show-albums();
     callback show-artists();
     callback show-all-tracks();
     callback show-queue();
     callback show-folders();
+    callback show-settings();
     callback open-album(int);
+    callback play-album(int);
     callback open-artist(int);
     callback play-track(int);
+    callback play-top-track(int);
     callback queue-track(int, bool);
+    callback queue-all();
     callback play-all(bool);
     callback search(string);
+    callback set-album-sort(int);
     callback toggle();
     callback next();
     callback previous();
@@ -131,354 +139,394 @@ export component AppWindow inherits Window {
     callback control-device(string);
     callback control-local();
     callback forget-device(string);
+    callback remove-from-hub(string);
     callback move-to(string);
     callback play-here();
+    callback appearance-changed();
 
-    VerticalLayout {
-        HorizontalLayout {
-            vertical-stretch: 1;
-            // ---- sidebar ----
-            Rectangle {
-                width: 200px;
-                background: Palette.alternate-background.transparentize(50%);
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 4px;
-                    search := LineEdit {
-                        placeholder-text: "Search";
-                        accepted(text) => { root.search(text); }
-                    }
-                    Rectangle { height: 6px; }
-                    NavItem { text: "Albums"; selected: root.page == 0; clicked => { root.show-albums(); } }
-                    NavItem { text: "Artists"; selected: root.page == 1; clicked => { root.show-artists(); } }
-                    NavItem { text: "Tracks"; selected: root.page == 2 && root.tracks-all; clicked => { root.show-all-tracks(); } }
-                    NavItem { text: "Playlists"; selected: root.page == 6; clicked => { root.show-playlists(); } }
-                    NavItem { text: "Queue (" + root.queue.length + ")"; selected: root.page == 3; clicked => { root.show-queue(); } }
-                    NavItem { text: "Sources"; selected: root.page == 4; clicked => { root.show-folders(); } }
-                    NavItem { text: "Devices"; selected: root.page == 5; clicked => { root.show-devices(); } }
-                    NavItem { text: "Sound"; selected: root.page == 7; clicked => { root.show-sound(); } }
-                    Rectangle { vertical-stretch: 1; }
-                    Text {
-                        text: root.status;
-                        wrap: word-wrap;
-                        font-size: 11px;
-                        color: Palette.foreground.transparentize(40%);
-                    }
-                }
-            }
-            // ---- content ----
-            Rectangle {
-                horizontal-stretch: 1;
-                if root.page == 0: ListView {
-                    for a in root.albums: RowArea {
-                        height: 56px;
-                        activated => { root.open-album(a.id); }
-                        HorizontalLayout {
-                            padding-left: 14px;
-                            padding-right: 14px;
-                            spacing: 12px;
-                            Rectangle {
-                                width: 44px;
-                                height: 44px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 4px;
-                                clip: true;
-                                background: Palette.alternate-background;
-                                Image { source: a.art; width: parent.width; height: parent.height; image-fit: cover; }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Text { text: a.title; font-weight: 600; overflow: elide; }
-                                Text { text: a.artist + "  ·  " + a.detail; font-size: 12px; overflow: elide; color: Palette.foreground.transparentize(35%); }
-                            }
-                        }
-                    }
-                }
-                if root.page == 1: ListView {
-                    for a in root.artists: RowArea {
-                        height: 44px;
-                        activated => { root.open-artist(a.id); }
-                        HorizontalLayout {
-                            padding-left: 14px;
-                            spacing: 12px;
-                            Text { text: a.name; vertical-alignment: center; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
-                            Text { text: a.detail; vertical-alignment: center; color: Palette.foreground.transparentize(35%); }
-                            Rectangle { width: 6px; }
-                        }
-                    }
-                }
-                if root.page == 2: VerticalLayout {
-                    HorizontalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-                        Text { text: root.tracks-title; font-size: 20px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                        Button { text: "Play all"; clicked => { root.play-all(false); } }
-                        Button { text: "Shuffle"; clicked => { root.play-all(true); } }
-                    }
-                    ListView {
-                        for t[i] in root.tracks: RowArea {
-                            height: 40px;
-                            activated => { root.play-track(i); }
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 8px;
-                                spacing: 10px;
-                                Text { text: t.number; width: 28px; vertical-alignment: center; color: Palette.foreground.transparentize(45%); }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    Text { text: t.title; overflow: elide; }
-                                    Text { text: t.artist + (t.album == "" ? "" : "  ·  " + t.album); font-size: 11px; overflow: elide; color: Palette.foreground.transparentize(40%); }
-                                }
-                                Text { text: t.duration; vertical-alignment: center; }
-                                SmallButton { text: "Next"; clicked => { root.queue-track(i, true); } }
-                                SmallButton { text: "+"; clicked => { root.queue-track(i, false); } }
-                            }
-                        }
-                    }
-                }
-                if root.page == 3: VerticalLayout {
-                    HorizontalLayout {
-                        padding: 12px;
-                        spacing: 8px;
-                        Text { text: "Queue"; font-size: 20px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                        plname := LineEdit { placeholder-text: "Playlist name"; width: 200px; }
-                        Button { text: "Save as playlist"; clicked => { root.save-queue-playlist(plname.text); plname.text = ""; } }
-                        Button { text: "Clear"; clicked => { root.queue-clear(); } }
-                    }
-                    ListView {
-                        for q[i] in root.queue: RowArea {
-                            height: 40px;
-                            highlighted: q.current;
-                            activated => { root.queue-jump(q.uid); }
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 8px;
-                                spacing: 8px;
-                                Text { text: q.current ? "▶" : ""; width: 18px; vertical-alignment: center; }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    Text { text: q.title + (q.unavailable ? "  (unavailable)" : ""); overflow: elide; font-weight: q.current ? 700 : 400; }
-                                    Text { text: q.artist; font-size: 11px; overflow: elide; color: Palette.foreground.transparentize(40%); }
-                                }
-                                Text { text: q.duration; vertical-alignment: center; }
-                                SmallButton { text: "↑"; clicked => { root.queue-move(q.uid, i - 1); } }
-                                SmallButton { text: "↓"; clicked => { root.queue-move(q.uid, i + 1); } }
-                                SmallButton { text: "✕"; clicked => { root.queue-remove(q.uid); } }
-                            }
-                        }
-                    }
-                }
-                if root.page == 4: VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    Text { text: "Sources"; font-size: 20px; font-weight: 700; }
-                    Text { text: "Folders on this device"; font-weight: 600; }
-                    for f in root.folders: Text { text: f; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        folder := LineEdit { placeholder-text: "/path/to/music"; horizontal-stretch: 1; }
-                        Button { text: "Add and scan"; clicked => { root.add-folder(folder.text); folder.text = ""; } }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Button { text: "Scan for changes"; clicked => { root.rescan(false); } }
-                        Button { text: "Full rescan"; clicked => { root.rescan(true); } }
-                    }
-                    Rectangle { height: 8px; }
-                    Text { text: "Servers"; font-weight: 600; }
-                    for s in root.sources: HorizontalLayout {
-                        spacing: 8px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            Text { text: s.name; font-weight: 600; overflow: elide; }
-                            Text { text: s.detail; font-size: 11px; overflow: elide; color: Palette.foreground.transparentize(40%); }
-                        }
-                        Button { text: "Sync"; clicked => { root.sync-source(s.id, false); } }
-                        Button { text: "Full sync"; clicked => { root.sync-source(s.id, true); } }
-                        Button { text: "Remove"; clicked => { root.remove-source(s.id); } }
-                    }
-                    Text { text: "Add a server"; font-weight: 600; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        kind := ComboBox { model: root.source-kinds; current-index: 0; width: 220px; }
-                        sname := LineEdit { placeholder-text: "Name (e.g. Home server)"; horizontal-stretch: 1; }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        surl := LineEdit { placeholder-text: "Server URL (e.g. http://192.168.1.10:4533)"; horizontal-stretch: 2; }
-                        suser := LineEdit { placeholder-text: "Username"; horizontal-stretch: 1; }
-                        spass := LineEdit { placeholder-text: "Password"; input-type: password; horizontal-stretch: 1; }
-                        Button {
-                            text: "Add";
-                            clicked => {
-                                root.add-source(kind.current-index, sname.text, surl.text, suser.text, spass.text);
-                                spass.text = "";
-                            }
-                        }
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                }
-                if root.page == 6: VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    Text { text: "Playlists"; font-size: 20px; font-weight: 700; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        m3u := LineEdit { placeholder-text: "M3U file to import, or file/folder to export to"; horizontal-stretch: 1; }
-                        Button { text: "Import M3U"; clicked => { root.import-playlist(m3u.text); } }
-                    }
-                    if root.playlists.length == 0: Text { text: "No playlists yet. Import an M3U file, or save the queue as a playlist."; color: Palette.foreground.transparentize(40%); }
-                    ListView {
-                        for p in root.playlists: RowArea {
-                            height: 48px;
-                            activated => { root.open-playlist(p.id); }
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 6px;
-                                spacing: 8px;
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    Text { text: p.name; font-weight: 600; overflow: elide; }
-                                    Text { text: p.detail; font-size: 11px; color: Palette.foreground.transparentize(40%); }
-                                }
-                                Button { text: "Open"; clicked => { root.open-playlist(p.id); } }
-                                Button { text: "Export"; clicked => { root.export-playlist(p.id, m3u.text); } }
-                                Button { text: "Delete"; clicked => { root.delete-playlist(p.id); } }
-                            }
-                        }
-                    }
-                }
-                if root.page == 7: DspPage { }
-                if root.page == 5: VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    Text { text: "Devices"; font-size: 20px; font-weight: 700; }
-                    if !root.remote-enabled: Text { text: "Remote control is not available on this device."; }
-                    if root.remote-enabled: VerticalLayout {
-                        spacing: 10px;
-                        Text { text: "This device: " + root.my-name + "  (" + root.my-id + ")"; color: Palette.foreground.transparentize(30%); }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: start;
-                            Button { text: "Allow pairing"; clicked => { root.allow-pairing(); } }
-                            Text { text: root.pairing-code == "" ? "" : "Code: " + root.pairing-code; font-size: 18px; font-weight: 700; vertical-alignment: center; }
-                        }
-                        Text { text: "Hub: " + root.hub-status; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            addr := LineEdit { placeholder-text: "host:port of a hub or device"; horizontal-stretch: 2; }
-                            code := LineEdit { placeholder-text: "code"; horizontal-stretch: 1; }
-                            Button { text: "Pair"; clicked => { root.pair-device(addr.text, code.text); code.text = ""; } }
-                        }
-                    }
-                    ListView {
-                        for d in root.devices: RowArea {
-                            height: 48px;
-                            HorizontalLayout {
-                                padding-left: 6px;
-                                padding-right: 6px;
-                                spacing: 8px;
-                                Rectangle {
-                                    width: 10px; height: 10px; y: (parent.height - self.height) / 2;
-                                    border-radius: 5px;
-                                    background: d.online ? #2e9e4f : #9a9a9a;
-                                    accessible-role: text;
-                                    accessible-label: d.online ? "online" : "offline";
-                                }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    alignment: center;
-                                    Text { text: d.name + (d.hub ? "  (hub)" : "") + (d.paired ? "" : "  · not paired"); font-weight: 600; overflow: elide; }
-                                    Text { text: d.detail; font-size: 11px; overflow: elide; color: Palette.foreground.transparentize(40%); }
-                                }
-                                if d.controllable: Button { text: "Control"; clicked => { root.control-device(d.id); } }
-                                if d.controllable: Button { text: "Play there"; clicked => { root.move-to(d.id); } }
-                                if d.paired: Button { text: "Forget"; clicked => { root.forget-device(d.id); } }
-                            }
-                        }
-                    }
-                }
-            }
+    // Std-widgets follow Palette: keep it in the scheme chosen in Settings.
+    property <int> scheme: Theme.scheme;
+    function sync-scheme() {
+        Palette.color-scheme = root.scheme == 1 ? ColorScheme.light : root.scheme == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    init => { self.sync-scheme(); }
+    changed scheme => { self.sync-scheme(); }
+
+    changed status => {
+        if self.status != "" {
+            self.toast-shown = true;
         }
-        // ---- remote banner ----
-        if root.controlling != "": Rectangle {
-            height: 38px;
-            background: Palette.accent-background;
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 8px;
-                spacing: 8px;
-                Text { text: "Controlling " + root.controlling; color: Palette.accent-foreground; vertical-alignment: center; font-weight: 700; horizontal-stretch: 1; }
-                Button { text: "Play on this device"; clicked => { root.play-here(); } }
-                Button { text: "Back to this device"; clicked => { root.control-local(); } }
+    }
+
+    // Keyboard shortcuts (docs/desktop-ui.md §4); text fields keep their keys.
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                if root.now-playing-open {
+                    root.now-playing-open = false;
+                    return accept;
+                }
+                if root.queue-open {
+                    root.queue-open = false;
+                    return accept;
+                }
+                return reject;
             }
+            if e.text == " " {
+                root.toggle();
+                return accept;
+            }
+            if e.modifiers.control && e.text == Key.RightArrow {
+                root.next();
+                return accept;
+            }
+            if e.modifiers.control && e.text == Key.LeftArrow {
+                root.previous();
+                return accept;
+            }
+            if e.modifiers.control && (e.text == "f" || e.text == "F") {
+                root.sidebar-collapsed = false;
+                search-field.focus();
+                return accept;
+            }
+            if e.modifiers.alt && e.text == Key.LeftArrow && root.page == 2 && root.detail-kind != 0 {
+                root.page = root.back-page;
+                return accept;
+            }
+            reject
         }
-        // ---- now playing bar ----
-        Rectangle {
-            height: 84px;
-            background: Palette.alternate-background;
+
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
             HorizontalLayout {
-                padding: 10px;
-                spacing: 14px;
+                vertical-stretch: 1;
+                // ---- sidebar ----
                 Rectangle {
-                    width: 64px;
-                    height: 64px;
-                    border-radius: 4px;
-                    clip: true;
-                    background: Palette.background;
-                    Image { source: root.np-art; width: parent.width; height: parent.height; image-fit: cover; }
-                }
-                VerticalLayout {
-                    width: 220px;
-                    alignment: center;
-                    Text { text: root.np-title == "" ? "Nothing playing" : root.np-title; font-weight: 700; overflow: elide; }
-                    Text { text: root.np-artist; overflow: elide; color: Palette.foreground.transparentize(35%); }
-                }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    spacing: 2px;
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 6px;
-                        Button { text: root.shuffle ? "Shuffle on" : "Shuffle"; checkable: true; checked: root.shuffle; clicked => { root.toggle-shuffle(); } }
-                        Button { text: "⏮"; accessible-label: "Previous"; clicked => { root.previous(); } }
-                        Button { text: root.playing ? "⏸" : "▶"; accessible-label: root.playing ? "Pause" : "Play"; primary: true; clicked => { root.toggle(); } }
-                        Button { text: "⏭"; accessible-label: "Next"; clicked => { root.next(); } }
-                        Button { text: root.repeat == 0 ? "Repeat" : (root.repeat == 1 ? "Repeat all" : "Repeat one"); checkable: true; checked: root.repeat != 0; clicked => { root.cycle-repeat(); } }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: root.position-text; vertical-alignment: center; width: 44px; horizontal-alignment: right; }
-                        Slider {
-                            horizontal-stretch: 1;
-                            minimum: 0;
-                            maximum: max(root.duration-ms, 1);
-                            value: root.position-ms;
-                            accessible-label: "Position";
-                            released(v) => { root.seek(v); }
+                    width: root.rail ? 76px : 248px * min(Theme.text-scale, 1.4);
+                    animate width { duration: Theme.medium; easing: ease-out-quart; }
+                    background: Theme.surface-low;
+                    VerticalLayout {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        padding: Theme.space-md;
+                        padding-top: Theme.space-lg;
+                        spacing: Theme.space-xs;
+                        // Brand + collapse.
+                        HorizontalLayout {
+                            height: 40px;
+                            padding-left: root.rail ? 0 : Theme.space-sm;
+                            spacing: Theme.space-sm;
+                            alignment: root.rail ? center : start;
+                            if !root.rail: Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 14px;
+                                background: Theme.art;
+                                animate background { duration: Theme.slow; }
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: Theme.surface-low;
+                                }
+                            }
+                            if !root.rail: Text {
+                                overflow: elide;
+                                text: "Tonearm";
+                                font-family: Theme.serif;
+                                font-size: Theme.rem * 1.25;
+                                color: Theme.on-surface;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            IconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("icons/panel-right.svg");
+                                label: root.rail ? "Expand the sidebar" : "Collapse the sidebar";
+                                enabled: !root.narrow;
+                                clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
+                            }
                         }
-                        Text { text: root.duration-text; vertical-alignment: center; width: 44px; }
+                        Rectangle { height: Theme.space-sm; }
+                        // Search (hidden in the rail: the icon opens the field).
+                        search-field := LineEdit {
+                            visible: !root.rail;
+                            height: root.rail ? 0px : 40px;
+                            placeholder-text: "Search  (Ctrl+F)";
+                            accessible-label: "Search the library";
+                            edited(text) => { debounce.restart(); }
+                            accepted(text) => { root.search(text); }
+                        }
+                        debounce := Timer {
+                            interval: 250ms;
+                            running: false;
+                            triggered => {
+                                self.running = false;
+                                if search-field.text != "" {
+                                    root.search(search-field.text);
+                                }
+                            }
+                        }
+                        if root.rail: NavItem {
+                            text: "Search";
+                            icon: @image-url("icons/search.svg");
+                            collapsed: true;
+                            clicked => { root.sidebar-collapsed = false; }
+                        }
+                        Rectangle { height: Theme.space-sm; }
+                        NavItem { text: "Home"; icon: @image-url("icons/house.svg"); collapsed: root.rail; selected: root.page == 8; clicked => { root.show-home(); } }
+                        NavItem { text: "Albums"; icon: @image-url("icons/disc-3.svg"); collapsed: root.rail; selected: root.page == 0 || (root.page == 2 && root.detail-kind == 1); clicked => { root.show-albums(); } }
+                        NavItem { text: "Artists"; icon: @image-url("icons/mic-vocal.svg"); collapsed: root.rail; selected: root.page == 1 || (root.page == 2 && root.detail-kind == 2); clicked => { root.show-artists(); } }
+                        NavItem { text: "Tracks"; icon: @image-url("icons/audio-lines.svg"); collapsed: root.rail; selected: root.page == 2 && root.detail-kind == 0; clicked => { root.show-all-tracks(); } }
+                        NavItem { text: "Playlists"; icon: @image-url("icons/list-music.svg"); collapsed: root.rail; selected: root.page == 6 || (root.page == 2 && root.detail-kind == 3); clicked => { root.show-playlists(); } }
+                        Rectangle { height: Theme.space-lg; }
+                        if !root.rail: HorizontalLayout {
+                            padding-left: Theme.space-md;
+                            padding-bottom: Theme.space-xs;
+                            Eyebrow { text: "THIS DEVICE"; }
+                        }
+                        NavItem { text: "Sources"; icon: @image-url("icons/hard-drive.svg"); collapsed: root.rail; selected: root.page == 4; clicked => { root.show-folders(); } }
+                        NavItem { text: "Devices"; icon: @image-url("icons/cast.svg"); collapsed: root.rail; selected: root.page == 5; badge: root.controlling != "" ? "●" : ""; clicked => { root.show-devices(); } }
+                        NavItem { text: "Sound"; icon: @image-url("icons/sliders-horizontal.svg"); collapsed: root.rail; selected: root.page == 7; clicked => { root.show-sound(); } }
+                        Rectangle { vertical-stretch: 1; }
+                        NavItem { text: "Settings"; icon: @image-url("icons/settings-2.svg"); collapsed: root.rail; selected: root.page == 9; clicked => { root.show-settings(); } }
                     }
                 }
-                HorizontalLayout {
-                    width: 170px;
-                    spacing: 6px;
-                    Text { text: "Vol"; vertical-alignment: center; }
-                    Slider {
-                        minimum: 0;
-                        maximum: 1;
-                        value: root.volume;
-                        accessible-label: "Volume";
-                        changed(v) => { root.set-volume(v); }
+                // ---- content ----
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.surface;
+                    clip: true;
+                    if root.page == 8: HomePage {
+                        recent-played: root.recent-played;
+                        recent-added: root.recent-added;
+                        top-tracks: root.top-tracks;
+                        loading: root.loading;
+                        gutter: root.gutter;
+                        open-album(id) => { root.open-album(id); }
+                        play-album(id) => { root.play-album(id); }
+                        play-top-track(i) => { root.play-top-track(i); }
+                        add-music => { root.show-folders(); }
                     }
+                    if root.page == 0: AlbumsPage {
+                        albums: root.albums;
+                        sort: root.album-sort;
+                        loading: root.loading;
+                        gutter: root.gutter;
+                        as-list <=> root.albums-as-list;
+                        open-album(id) => { root.open-album(id); }
+                        play-album(id) => { root.play-album(id); }
+                        set-sort(s) => { root.set-album-sort(s); }
+                        add-music => { root.show-folders(); }
+                    }
+                    if root.page == 1: ArtistsPage {
+                        artists: root.artists;
+                        loading: root.loading;
+                        gutter: root.gutter;
+                        open-artist(id) => { root.open-artist(id); }
+                    }
+                    if root.page == 2 || root.page == 3: TracksPage {
+                        kind: root.detail-kind;
+                        title: root.tracks-title;
+                        subtitle: root.detail-subtitle;
+                        art: root.detail-art;
+                        tracks: root.tracks;
+                        albums: root.detail-albums;
+                        current-title: root.np-title;
+                        can-go-back: root.back-page != 2;
+                        gutter: root.gutter;
+                        back => { root.page = root.back-page; }
+                        play-track(i) => { root.play-track(i); }
+                        queue-track(i, n) => { root.queue-track(i, n); }
+                        play-all(s) => { root.play-all(s); }
+                        queue-all => { root.queue-all(); }
+                        open-album(id) => { root.open-album(id); }
+                        play-album(id) => { root.play-album(id); }
+                    }
+                    if root.page == 4: SourcesPage {
+                        folders: root.folders;
+                        sources: root.sources;
+                        source-kinds: root.source-kinds;
+                        busy: root.busy;
+                        gutter: root.gutter;
+                        add-folder(p) => { root.add-folder(p); }
+                        rescan(f) => { root.rescan(f); }
+                        add-source(k, n, u, us, pw) => { root.add-source(k, n, u, us, pw); }
+                        sync-source(id, f) => { root.sync-source(id, f); }
+                        remove-source(id) => { root.remove-source(id); }
+                    }
+                    if root.page == 5: DevicesPage {
+                        remote-enabled: root.remote-enabled;
+                        my-name: root.my-name;
+                        my-id: root.my-id;
+                        pairing-code: root.pairing-code;
+                        hub-status: root.hub-status;
+                        devices: root.devices;
+                        gutter: root.gutter;
+                        allow-pairing => { root.allow-pairing(); }
+                        pair-device(a, c) => { root.pair-device(a, c); }
+                        control-device(id) => { root.control-device(id); }
+                        forget-device(id) => { root.forget-device(id); }
+                        remove-from-hub(id) => { root.remove-from-hub(id); }
+                        move-to(id) => { root.move-to(id); }
+                    }
+                    if root.page == 6: PlaylistsPage {
+                        playlists: root.playlists;
+                        gutter: root.gutter;
+                        open-playlist(id) => { root.open-playlist(id); }
+                        import-playlist(p) => { root.import-playlist(p); }
+                        export-playlist(id, p) => { root.export-playlist(id, p); }
+                        delete-playlist(id) => { root.delete-playlist(id); }
+                    }
+                    if root.page == 7: DspPage { }
+                    if root.page == 9: SettingsPage {
+                        gutter: root.gutter;
+                        version: root.version;
+                        appearance-changed => { root.appearance-changed(); }
+                        open-sources => { root.show-folders(); }
+                        open-devices => { root.show-devices(); }
+                        open-sound => { root.show-sound(); }
+                    }
+                    // Controlling another device.
+                    if root.controlling != "": Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - Theme.space-lg;
+                        width: banner.preferred-width + 2 * Theme.space-sm;
+                        height: 48px;
+                        border-radius: 24px;
+                        background: Theme.primary-container;
+                        drop-shadow-blur: 16px;
+                        drop-shadow-color: #00000030;
+                        banner := HorizontalLayout {
+                            x: Theme.space-sm;
+                            padding-left: Theme.space-md;
+                            spacing: Theme.space-sm;
+                            Image {
+                                source: @image-url("icons/cast.svg");
+                                width: 18px;
+                                height: 18px;
+                                y: (parent.height - self.height) / 2;
+                                colorize: Theme.on-primary-container;
+                            }
+                            Text {
+                                text: "Controlling " + root.controlling;
+                                font-size: Theme.body-size;
+                                font-weight: 700;
+                                color: Theme.on-primary-container;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { width: Theme.space-sm; }
+                            PlayHere := Rectangle {
+                                height: 36px;
+                                y: 6px;
+                                width: ph.preferred-width + 24px;
+                                border-radius: 18px;
+                                background: ph-ta.has-hover ? Theme.surface : Theme.surface.transparentize(0.3);
+                                accessible-role: button;
+                                accessible-label: "Play on this computer";
+                                accessible-action-default => { root.play-here(); }
+                                ph-ta := TouchArea { mouse-cursor: pointer; clicked => { root.play-here(); } }
+                                ph := Text { text: "Play here"; font-size: Theme.label-size; font-weight: 600; color: Theme.on-surface; }
+                            }
+                            BackHere := Rectangle {
+                                height: 36px;
+                                y: 6px;
+                                width: bh.preferred-width + 24px;
+                                border-radius: 18px;
+                                background: bh-ta.has-hover ? Theme.surface : transparent;
+                                accessible-role: button;
+                                accessible-label: "Control this computer again";
+                                accessible-action-default => { root.control-local(); }
+                                bh-ta := TouchArea { mouse-cursor: pointer; clicked => { root.control-local(); } }
+                                bh := Text { text: "Disconnect"; font-size: Theme.label-size; font-weight: 600; color: Theme.on-primary-container; }
+                            }
+                        }
+                    }
+                }
+                // ---- queue panel ----
+                if root.queue-open: QueuePanel {
+                    width: 360px;
+                    queue: root.queue;
+                    close => { root.queue-open = false; }
+                    queue-jump(u) => { root.queue-jump(u); }
+                    queue-remove(u) => { root.queue-remove(u); }
+                    queue-move(u, i) => { root.queue-move(u, i); }
+                    queue-clear => { root.queue-clear(); }
+                    save-queue-playlist(n) => { root.save-queue-playlist(n); }
                 }
             }
+            PlayerBar {
+                np-title: root.np-title;
+                np-artist: root.np-artist;
+                np-art: root.np-art;
+                playing: root.playing;
+                position-ms: root.position-ms;
+                duration-ms: root.duration-ms;
+                position-text: root.position-text;
+                duration-text: root.duration-text;
+                volume: root.volume;
+                shuffle: root.shuffle;
+                repeat: root.repeat;
+                controlling: root.controlling;
+                queue-open: root.queue-open;
+                compact: root.narrow;
+                toggle => { root.toggle(); }
+                next => { root.next(); }
+                previous => { root.previous(); }
+                seek(v) => { root.seek(v); }
+                set-volume(v) => { root.set-volume(v); }
+                toggle-shuffle => { root.toggle-shuffle(); }
+                cycle-repeat => { root.cycle-repeat(); }
+                open-now-playing => { root.now-playing-open = true; }
+                toggle-queue => {
+                    root.queue-open = !root.queue-open;
+                    if root.queue-open {
+                        root.show-queue();
+                    }
+                }
+                show-devices => { root.show-devices(); }
+            }
         }
+    }
+
+    // ---- Now Playing (over everything) ----
+    if root.now-playing-open: NowPlaying {
+        np-title: root.np-title;
+        np-artist: root.np-artist;
+        np-album: root.np-album;
+        np-art: root.np-art;
+        playing: root.playing;
+        position-ms: root.position-ms;
+        duration-ms: root.duration-ms;
+        position-text: root.position-text;
+        duration-text: root.duration-text;
+        volume: root.volume;
+        shuffle: root.shuffle;
+        repeat: root.repeat;
+        controlling: root.controlling;
+        queue: root.queue;
+        close => { root.now-playing-open = false; }
+        toggle => { root.toggle(); }
+        next => { root.next(); }
+        previous => { root.previous(); }
+        seek(v) => { root.seek(v); }
+        set-volume(v) => { root.set-volume(v); }
+        toggle-shuffle => { root.toggle-shuffle(); }
+        cycle-repeat => { root.cycle-repeat(); }
+        queue-jump(u) => { root.queue-jump(u); }
+        show-devices => { root.now-playing-open = false; root.show-devices(); }
+    }
+
+    toast := Toast {
+        x: parent.width - self.width - Theme.space-xl;
+        y: parent.height - self.height - 88px - Theme.space-lg;
+        text: root.status;
+        shown <=> root.toast-shown;
     }
 }

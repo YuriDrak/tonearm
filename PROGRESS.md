@@ -185,14 +185,14 @@ Done features so far: the remote protocol (R1–R7), the hub extension (R11) and
 
 | ID | Feature | Slice | Status |
 |---|---|---|---|
-| F7.1 | App shell and navigation | 5, 6 | not started |
-| F7.2 | Theme, colours, typography | 5, 6 | not started |
+| F7.1 | App shell and navigation | 5, 6 | partial (desktop sidebar/rail, Android bar/rail; no customisation) |
+| F7.2 | Theme, colours, typography | 5, 6 | partial (light/dark/system, art colour, text size on desktop; dynamic colour on Android) |
 | F7.3 | Application styles and profiles | 5, 6 | not started |
 | F7.4 | Home page configuration | 5, 6 | not started |
 | F7.5 | Library page configuration | 5, 6 | not started |
 | F7.6 | Detail-page configuration | 5, 6 | not started |
-| F7.7 | Media lists and display modes | 5, 6 | not started |
-| F7.8 | Now Playing customisation | 5, 6 | not started |
+| F7.7 | Media lists and display modes | 5, 6 | partial (album grid/list and sort) |
+| F7.8 | Now Playing customisation | 5, 6 | not started (fixed Now Playing view on both clients) |
 | F7.9 | Gestures, drag-and-drop, multi-select | 5, 6 | not started |
 | F7.10 | Home-screen widgets | 12 | not started |
 | F7.11 | App shortcuts | 12 | not started |
@@ -305,10 +305,11 @@ Done features so far: the remote protocol (R1–R7), the hub extension (R11) and
 | R5 | Commands, grants, optimistic concurrency | Phase 3 | done | |
 | R6 | Handoff between players | Phase 3 | done | |
 | R7 | Device list aggregation | Phase 3 | done | Merged list in `RemoteService::devices` (pinned peers + hub registry + mDNS); shown on the Devices page |
-| R8 | Controller UI in the app | 11 | done | Desktop Devices page: pairing code, pair by address+code, hub status, device list with live state, Control / Play there / Play on this device / Forget; transport, queue and play actions follow the controlled device |
-| R9 | Headless Linux player (`tonearmd`) | 11 | partial | Hub always, player with `--player`; static aarch64 hub build. Not yet run on the board |
+| R8 | Controller UI in the app | 11 | done | Desktop Devices page: pairing code, pair by address+code, hub status, device list with live state, Control / Play there / Play on this device / Remove from hub / Forget; transport, queue and play actions follow the controlled device; "Controlling …" pill and output button in the player bar |
+| R9 | Headless Linux player (`tonearmd`) | 11 | partial | Hub always, player with `--player`; static aarch64 hub build. `--player` checked on the desktop (2026-12-11, `hub-check handoff`): direct pairing, session 53 ms, playing 100 ms after the handoff, next applied. Not yet run on the board (needs a native build with ALSA) |
 | R10 | Android: remote server in the playback service | 11 | not started | |
-| R11 | Hub: registry, state cache, end-to-end relay (PROTOCOL.md §16) | 11 | done | `tonearm-remote::hub` + `relay`; three-instance localhost test (pair, register, relay control, state cache, offline). Daemon and app wiring tracked under D6/D7 |
+| R11 | Hub: registry, state cache, end-to-end relay (PROTOCOL.md §16) | 11 | done | `tonearm-remote::hub` + `relay`; three-instance localhost test (pair, register, relay control, state cache, offline, forget). Re-verified live on the Pi 2026-12-11 (session 85 ms, commands 4–49 ms). Fixed then: registry addresses were the bind address `0.0.0.0` (hub now uses the uplink's IP, §16.4a); new `hub.forget` to remove devices (and to leave); hub redeployed |
+| R12 | Handoff between devices with different sources | 11 | done | Items carry ISRC and MusicBrainz IDs; a target without the item's source plays the same recording from its own library (ID, then title + artist + length ±3 s); test in `tonearm-app/tests/sources.rs` |
 
 ---
 
@@ -327,6 +328,20 @@ Done features so far: the remote protocol (R1–R7), the hub extension (R11) and
 | 4b — Playlists | 2026-12-10 | Schema v3 playlists, M3U/M3U8 import/export, save queue; library, app and UI tests |
 | 6b — Android UI | 2026-12-10 | Compose UI rebuilt per `docs/android-ui.md` (P2.7–P2.12) and audio focus in the service (P2.6). Builds with `scripts/build-android.sh`; palette JVM test (4 tests) passes; lint clean on the app's code. Not installed: no phone attached during the session, so the device check and `docs/screenshots/` are pending |
 | 9 — Audio processing | 2026-12-10 | `tonearm-dsp` (34 unit + 12 integration tests: analytic filter responses ±0.1 dB, bit-exact bypass, neutral stages ≤ 1 LSB at 24 bits, true-peak ceiling, click-free sweeps, gapless bypass toggle, speed/pitch duration and pitch); engine integration (6 tests: profile + ReplayGain, profile switch, 2× speed, skip silence, fade before skip, smart fades); app facade with per-output persistence across restarts (4 tests); FFI round trip; desktop Sound page (UI smoke test). CPU, ms per second of stereo audio at 44.1 / 48 / 96 / 192 kHz — desktop x86_64: preamp 0.05/0.06/0.10/0.20, EQ 10+10+2 5.43/5.94/11.82/23.65, dynamics 0.64/0.72/1.36/2.66, spatial 0.29/0.35/0.63/1.27, boost 0.05/0.05/0.10/0.24, limiter 4.10/4.62/8.91/17.85, whole chain 10.56/11.74/22.93/45.87, 31-band EQ 7.15/7.79/15.58/31.13, skip silence 0.04/0.04/0.08/0.17, 1.5× speed 1.44/1.67/6.04/23.07, +3 st pitch 3.01/3.43/11.73/43.06. Orange Pi 4A (aarch64 musl): preamp 0.62/0.68/1.36/2.71, EQ 28.90/31.46/62.93/125.91, dynamics 8.63/9.39/18.76/37.42, spatial 3.46/3.76/7.54/15.09, boost 0.80/0.87/1.75/3.49, limiter 24.84/27.05/54.17/108.47, whole chain 67.26/73.22/146.50/293.09 (7.3 % of one core at 48 kHz), 31-band EQ 38.05/41.34/82.66/165.66, skip silence 0.40/0.44/0.88/1.75, 1.5× speed 16.87/19.56/69.79/262.11, +3 st pitch 33.62/38.77/132.49/483.90 |
+| 11b — Remote verified | 2026-12-11 | Live on the Pi hub and with `tonearmd --player`: pairing, registry, relayed and direct control, handoff. Fixed registry addresses (§16.4a), added `hub.forget` / Remove from hub, cross-source handoff (R12); hub redeployed to the Pi; new hub, resolver and UI tests |
+| 5b — Desktop UI rebuild | 2026-12-11 | Slint UI rebuilt per `docs/desktop-ui.md` (DU.1–DU.6): tokens, sidebar/rail, Home, grids, detail headers, Now Playing, queue panel, Settings; art colour (OKLab); preferences persisted; offscreen snapshots light/dark/narrow/200 %; UI tests extended |
+
+## Desktop UI rebuild (2026-12-11, `docs/desktop-ui.md`)
+
+| ID | Item | Status | Notes |
+|---|---|---|---|
+| DU.1 | Design record and tokens | done | `docs/desktop-ui.md`; `ui/theme.slint` (warm neutrals, amber, OKLab art colour, type scale with text size 100–200 %, shape, spacing, motion with reduce-motion) |
+| DU.2 | Shell | done | Sidebar (collapses to a rail below 980 px or on demand), player bar with the groove seek bar, queue side panel, full-window Now Playing with the turning record-label ring, toast status, keyboard shortcuts |
+| DU.3 | Library screens | done | Home (jump back in, recently played/added, most played), album grid/list with sort, album / artist / playlist detail headers, artists grid with portraits, tracks, playlists |
+| DU.4 | Device screens | done | Sources, Devices (incl. Remove from hub), Settings (scheme, text size, reduce motion), Sound re-skinned |
+| DU.5 | Persistence and art colour | done | `desktop-ui.json` (scheme, reduce motion, text size, album order); accent from the cover with 4.5:1 contrast (unit-tested over all hues) |
+| DU.6 | Checks | done | UI smoke + remote tests extended; `snapshot` renders 24 screens (light, dark, narrow, 200 % text); screenshots in `docs/screenshots/desktop/`. Windows build not tried (phase 4) |
+
 ## Known limitations (tracked)
 
 | Area | Limitation | Plan |

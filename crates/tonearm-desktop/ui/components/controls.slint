@@ -1,0 +1,376 @@
+// Interactive building blocks. Each sets an accessible role, label and
+// default action, a pointer cursor, hover/pressed states (Theme.fast) and a
+// focus ring, the Slint skill's conditions for hand-rolled controls
+// (docs/desktop-ui.md §7).
+
+import { Theme } from "../theme.slint";
+
+// 2 px ring shown while the control has keyboard focus.
+export component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    border-width: shown ? 2px : 0px;
+    border-color: Theme.primary;
+    background: transparent;
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <length> size: 36px;
+    in property <length> icon-size: 20px;
+    // Highlighted (e.g. shuffle on): drawn in the art colour.
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <color> tint: Theme.on-surface-variant;
+    callback clicked;
+
+    width: size;
+    height: size;
+    border-radius: self.width / 2;
+    background: !enabled ? transparent : ta.pressed ? Theme.surface-highest : ta.has-hover ? Theme.surface-high : transparent;
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checked: active;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: fs;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Image {
+        source: root.icon;
+        width: root.icon-size;
+        height: root.icon-size;
+        colorize: root.active ? Theme.art : root.tint;
+        opacity: root.enabled ? 1 : 0.38;
+    }
+    if root.active: Rectangle {
+        y: parent.height - 6px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.art;
+    }
+    FocusRing {
+        shown: fs.has-focus;
+        border-radius: root.border-radius;
+    }
+}
+
+export enum ButtonKind { filled, tonal, outlined, text }
+
+export component PillButton inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon: false;
+    in property <ButtonKind> kind: ButtonKind.filled;
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    callback clicked;
+
+    property <color> base: kind == ButtonKind.filled ? (danger ? Theme.error : Theme.art) : kind == ButtonKind.tonal ? Theme.surface-high : transparent;
+    property <color> fg: kind == ButtonKind.filled ? (danger ? Theme.surface : Theme.on-art) : danger ? Theme.error : Theme.on-surface;
+    height: 36px;
+    min-width: 64px;
+    border-radius: self.height / 2;
+    border-width: kind == ButtonKind.outlined ? 1px : 0px;
+    border-color: Theme.outline-variant;
+    background: !enabled ? Theme.surface-high.transparentize(0.4) : ta.pressed ? (kind == ButtonKind.filled ? base.darker(0.12) : Theme.surface-highest) : ta.has-hover ? (kind == ButtonKind.filled ? base.brighter(0.08) : Theme.surface-highest.transparentize(kind == ButtonKind.tonal ? 0 : 0.4)) : base;
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: fs;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: root.kind == ButtonKind.text ? 12px : 18px;
+        padding-right: self.padding-left;
+        spacing: 8px;
+        alignment: center;
+        if root.has-icon: Image {
+            source: root.icon;
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.enabled ? root.fg : Theme.on-surface-variant;
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.label-size;
+            font-weight: 600;
+            color: root.enabled ? root.fg : Theme.on-surface-variant;
+            vertical-alignment: center;
+        }
+    }
+    FocusRing {
+        shown: fs.has-focus;
+        border-radius: root.border-radius;
+    }
+}
+
+// Sidebar destination. Collapsed: icon only (the label stays for screen readers).
+export component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> selected;
+    in property <bool> collapsed;
+    in property <string> badge;
+    callback clicked;
+
+    height: Theme.nav-height;
+    border-radius: self.height / 2;
+    background: selected ? Theme.primary-container : ta.has-hover ? Theme.surface-high : transparent;
+    animate background { duration: Theme.fast; }
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: fs;
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: root.collapsed ? (root.width - 20px) / 2 : 14px;
+        padding-right: 14px;
+        spacing: 14px;
+        Image {
+            source: root.icon;
+            width: 20px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.selected ? Theme.on-primary-container : Theme.on-surface-variant;
+        }
+        if !root.collapsed: Text {
+            text: root.text;
+            font-size: Theme.body-size;
+            font-weight: root.selected ? 700 : 500;
+            color: root.selected ? Theme.on-primary-container : Theme.on-surface;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if !root.collapsed && root.badge != "": Text {
+            text: root.badge;
+            font-size: Theme.caption-size;
+            color: Theme.on-surface-variant;
+            vertical-alignment: center;
+        }
+    }
+    FocusRing {
+        shown: fs.has-focus;
+        border-radius: root.border-radius;
+    }
+}
+
+// Choice chip (sort orders, view modes, filters).
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    border-width: selected ? 0px : 1px;
+    border-color: Theme.outline-variant;
+    background: selected ? Theme.primary-container : ta.has-hover ? Theme.surface-high : transparent;
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checked: selected;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: fs;
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            font-size: Theme.label-size;
+            font-weight: 600;
+            color: root.selected ? Theme.on-primary-container : Theme.on-surface-variant;
+            vertical-alignment: center;
+        }
+    }
+    FocusRing {
+        shown: fs.has-focus;
+        border-radius: root.border-radius;
+    }
+}
+
+// Uppercase group header ("RECENTLY ADDED").
+export component Eyebrow inherits Text {
+    font-size: Theme.eyebrow-size;
+    font-weight: 700;
+    letter-spacing: Theme.rem * 0.06;
+    color: Theme.on-surface-variant;
+}
+
+// The one serif title of a screen.
+export component DisplayTitle inherits Text {
+    font-family: Theme.serif;
+    font-size: Theme.display-size;
+    font-weight: 500;
+    color: Theme.on-surface;
+    overflow: elide;
+    accessible-role: text;
+}
+
+export component SectionTitle inherits Text {
+    font-size: Theme.title-size;
+    font-weight: 700;
+    color: Theme.on-surface;
+    overflow: elide;
+}
+
+export component Muted inherits Text {
+    font-size: Theme.body-size;
+    color: Theme.on-surface-variant;
+    overflow: elide;
+}
+
+// Empty and error states: one sentence, one action.
+export component EmptyState inherits VerticalLayout {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> message;
+    in property <string> action;
+    in property <bool> error;
+    callback acted;
+
+    alignment: center;
+    spacing: Theme.space-md;
+    padding: Theme.space-xxl;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: 72px;
+            height: 72px;
+            border-radius: 36px;
+            background: root.error ? Theme.error.transparentize(0.85) : Theme.surface-high;
+            Image {
+                source: root.icon;
+                width: 32px;
+                height: 32px;
+                colorize: root.error ? Theme.error : Theme.on-surface-variant;
+            }
+        }
+    }
+    Text {
+        text: root.title;
+        font-size: Theme.headline-size;
+        font-family: Theme.serif;
+        horizontal-alignment: center;
+        color: Theme.on-surface;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.message;
+        font-size: Theme.body-size;
+        horizontal-alignment: center;
+        color: Theme.on-surface-variant;
+        wrap: word-wrap;
+    }
+    if root.action != "": HorizontalLayout {
+        alignment: center;
+        padding-top: Theme.space-sm;
+        PillButton {
+            text: root.action;
+            clicked => { root.acted(); }
+        }
+    }
+}
+
+// Placeholder block in the shape of the content being loaded.
+export component Skeleton inherits Rectangle {
+    background: Theme.surface-high;
+    border-radius: Theme.radius-sm;
+}
+
+// Status message: slides in at the bottom right and fades after 4 s.
+export component Toast inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> shown;
+
+    visible: self.opacity > 0;
+    opacity: shown && text != "" ? 1 : 0;
+    animate opacity { duration: Theme.medium; }
+    width: min(420px, max(200px, label.preferred-width + 40px));
+    height: label.preferred-height + 24px;
+    border-radius: Theme.radius-md;
+    background: Theme.dark ? #EDE3D9 : #302A24;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000040;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    label := Text {
+        x: 20px;
+        width: parent.width - 40px;
+        text: root.text;
+        wrap: word-wrap;
+        font-size: Theme.body-size;
+        color: Theme.dark ? #1F1A15 : #EDE3D9;
+    }
+    TouchArea {
+        clicked => { root.shown = false; }
+    }
+    Timer {
+        interval: 4s;
+        running: root.shown;
+        triggered => { root.shown = false; }
+    }
+}

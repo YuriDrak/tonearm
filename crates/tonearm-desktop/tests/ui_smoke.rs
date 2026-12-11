@@ -251,5 +251,48 @@ fn browse_play_and_queue() {
     assert_eq!(g.get_peq().row_count(), 1);
     g.invoke_reset();
     assert_eq!(g.get_peq().row_count(), 0);
+
+    // Home, detail headers, album order, play album, saved appearance.
+    w.invoke_show_home();
+    assert_eq!(w.get_page(), 8);
+    assert_eq!(w.get_recent_added().row_count(), 2);
+    let a1 = w.get_albums().iter().find(|a| a.title == "A1").unwrap();
+    w.invoke_open_album(a1.id);
+    assert_eq!(w.get_detail_kind(), 1);
+    assert_eq!(w.get_tracks_title(), "A1");
+    assert!(
+        w.get_detail_subtitle().starts_with("Ar1 · 3 tracks"),
+        "{}",
+        w.get_detail_subtitle()
+    );
+    assert_eq!(w.get_back_page(), 8, "Back returns to Home");
+    w.invoke_play_album(a1.id);
+    settle();
+    assert_eq!(w.get_np_album(), "A1");
+    assert_eq!(w.get_np_title(), "A1 song 0");
+    w.invoke_show_artists();
+    let ar2 = w.get_artists().iter().find(|a| a.name == "Ar2").unwrap();
+    w.invoke_open_artist(ar2.id);
+    assert_eq!(w.get_detail_kind(), 2);
+    assert_eq!(w.get_detail_albums().row_count(), 1);
+    assert_eq!(w.get_tracks().row_count(), 2);
+    w.invoke_show_all_tracks();
+    assert_eq!(w.get_detail_kind(), 0, "plain list has no header");
+    w.invoke_set_album_sort(1);
+    let titles: Vec<String> = w.get_albums().iter().map(|a| a.title.to_string()).collect();
+    assert_eq!(titles, ["A1", "A2"]);
+    assert_eq!(w.get_album_sort(), 1);
+    w.invoke_show_queue();
+    assert!(w.get_queue_open());
+    let theme = w.global::<tonearm_desktop::Theme>();
+    theme.set_scheme(2);
+    theme.set_text_scale(1.5);
+    w.invoke_appearance_changed();
+    let saved = std::fs::read_to_string(dir.path().join("data/desktop-ui.json")).unwrap();
+    assert!(
+        saved.contains("\"scheme\": 2") && saved.contains("1.5"),
+        "{saved}"
+    );
+    assert!(saved.contains("\"album_sort\": 1"), "{saved}");
     core.shutdown();
 }

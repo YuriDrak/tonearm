@@ -1,0 +1,9 @@
+// Row types shared by the pages and filled from Rust (src/lib.rs).
+
+export struct AlbumRow { id: int, title: string, artist: string, detail: string, art: image }
+export struct ArtistRow { id: int, name: string, detail: string, art: image }
+export struct TrackRow { title: string, artist: string, album: string, duration: string, number: string }
+export struct QueueRow { uid: string, title: string, artist: string, duration: string, current: bool, unavailable: bool }
+export struct SourceRow { id: int, name: string, detail: string }
+export struct PlaylistRow { id: int, name: string, detail: string }
+export struct DeviceRow { id: string, name: string, detail: string, online: bool, paired: bool, hub: bool, controllable: bool, in-hub: bool }

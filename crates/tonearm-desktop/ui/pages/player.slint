@@ -1,0 +1,560 @@
+// The player: bottom bar, queue panel and the Now Playing view.
+
+import { ListView, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { QueueRow } from "../types.slint";
+import { PillButton, ButtonKind, IconButton, Eyebrow, DisplayTitle, Muted, FocusRing } from "../components/controls.slint";
+import { Cover, Groove, LineSlider, Scallop } from "../components/media.slint";
+
+// The round play/pause button, in the art colour.
+export component PlayButton inherits Rectangle {
+    in property <bool> playing;
+    in property <length> size: 44px;
+    callback clicked;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: ta.pressed ? Theme.art.darker(0.12) : ta.has-hover ? Theme.art.brighter(0.08) : Theme.art;
+    animate background { duration: Theme.fast; }
+    accessible-role: button;
+    accessible-label: playing ? "Pause" : "Play";
+    accessible-action-default => { root.clicked(); }
+    forward-focus: fs;
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == " " || e.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Image {
+        // Optical centring: the play triangle sits slightly right.
+        x: (parent.width - self.width) / 2 + (root.playing ? 0 : root.size * 0.03);
+        source: root.playing ? @image-url("../icons/pause.svg") : @image-url("../icons/play.svg");
+        width: root.size * 0.42;
+        height: self.width;
+        colorize: Theme.on-art;
+    }
+    FocusRing {
+        shown: fs.has-focus;
+        border-radius: root.border-radius;
+    }
+}
+
+export component Transport inherits HorizontalLayout {
+    in property <bool> playing;
+    in property <bool> shuffle;
+    in property <int> repeat;
+    in property <length> size: 44px;
+    callback toggle();
+    callback next();
+    callback previous();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    spacing: Theme.space-md;
+    alignment: center;
+    IconButton {
+        y: (parent.height - self.height) / 2;
+        icon: @image-url("../icons/shuffle.svg");
+        label: root.shuffle ? "Shuffle on" : "Shuffle off";
+        active: root.shuffle;
+        icon-size: 18px;
+        clicked => { root.toggle-shuffle(); }
+    }
+    IconButton {
+        y: (parent.height - self.height) / 2;
+        icon: @image-url("../icons/skip-back.svg");
+        label: "Previous";
+        size: root.size * 0.9;
+        tint: Theme.on-surface;
+        clicked => { root.previous(); }
+    }
+    PlayButton {
+        playing: root.playing;
+        size: root.size;
+        clicked => { root.toggle(); }
+    }
+    IconButton {
+        y: (parent.height - self.height) / 2;
+        icon: @image-url("../icons/skip-forward.svg");
+        label: "Next";
+        size: root.size * 0.9;
+        tint: Theme.on-surface;
+        clicked => { root.next(); }
+    }
+    IconButton {
+        y: (parent.height - self.height) / 2;
+        icon: root.repeat == 2 ? @image-url("../icons/repeat-1.svg") : @image-url("../icons/repeat.svg");
+        label: root.repeat == 0 ? "Repeat off" : root.repeat == 1 ? "Repeat all" : "Repeat one";
+        active: root.repeat != 0;
+        icon-size: 18px;
+        clicked => { root.cycle-repeat(); }
+    }
+}
+
+export component VolumeControl inherits HorizontalLayout {
+    in property <float> volume;
+    callback set-volume(float);
+    spacing: Theme.space-xs;
+    IconButton {
+        y: (parent.height - self.height) / 2;
+        icon: root.volume <= 0.001 ? @image-url("../icons/volume-x.svg") : @image-url("../icons/volume-2.svg");
+        label: root.volume <= 0.001 ? "Unmute" : "Mute";
+        size: 32px;
+        icon-size: 18px;
+        clicked => { root.set-volume(root.volume <= 0.001 ? 0.7 : 0); }
+    }
+    LineSlider {
+        y: (parent.height - self.height) / 2;
+        width: 96px;
+        value: root.volume;
+        label: "Volume";
+        value-text: Math.round(root.volume * 100) + " %";
+        changed(v) => { root.set-volume(v); }
+    }
+}
+
+export component PlayerBar inherits Rectangle {
+    in property <string> np-title;
+    in property <string> np-artist;
+    in property <image> np-art;
+    in property <bool> playing;
+    in property <float> position-ms;
+    in property <float> duration-ms;
+    in property <string> position-text;
+    in property <string> duration-text;
+    in property <float> volume;
+    in property <bool> shuffle;
+    in property <int> repeat;
+    in property <string> controlling;
+    in property <bool> queue-open;
+    in property <bool> compact;
+    callback toggle();
+    callback next();
+    callback previous();
+    callback seek(float);
+    callback set-volume(float);
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback open-now-playing();
+    callback toggle-queue();
+    callback show-devices();
+
+    height: max(88px, Theme.body-size * 1.4 + Theme.label-size * 1.4 + Theme.caption-size * 1.4 + 40px);
+    background: Theme.surface-container;
+    // A hairline of shadow on the top edge: the bar floats over the content.
+    Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.outline-variant.transparentize(0.4);
+    }
+    HorizontalLayout {
+        padding-left: Theme.space-lg;
+        padding-right: Theme.space-lg;
+        spacing: Theme.space-xl;
+        // Now playing: art opens the full view.
+        HorizontalLayout {
+            width: root.compact ? 200px : 300px;
+            spacing: Theme.space-md;
+            art := Rectangle {
+                width: 60px;
+                height: 60px;
+                y: (parent.height - self.height) / 2;
+                accessible-role: button;
+                accessible-label: "Open Now Playing";
+                accessible-action-default => { root.open-now-playing(); }
+                Cover {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.np-art;
+                    radius: Theme.radius-sm;
+                }
+                art-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-now-playing(); }
+                }
+                if art-ta.has-hover: Rectangle {
+                    border-radius: Theme.radius-sm;
+                    background: #00000060;
+                    Image {
+                        source: @image-url("../icons/maximize-2.svg");
+                        width: 20px;
+                        height: 20px;
+                        colorize: #FFFFFF;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.np-title == "" ? "Nothing playing" : root.np-title;
+                    font-size: Theme.body-size;
+                    font-weight: 700;
+                    color: Theme.on-surface;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.np-artist;
+                    font-size: Theme.label-size;
+                    color: Theme.on-surface-variant;
+                    overflow: elide;
+                }
+                if root.controlling != "": HorizontalLayout {
+                    spacing: Theme.space-xs;
+                    Image {
+                        source: @image-url("../icons/cast.svg");
+                        width: 14px;
+                        height: 14px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.art;
+                    }
+                    Text {
+                        text: "On " + root.controlling;
+                        font-size: Theme.caption-size;
+                        font-weight: 700;
+                        color: Theme.art;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        // Transport + groove.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Transport {
+                playing: root.playing;
+                shuffle: root.shuffle;
+                repeat: root.repeat;
+                size: 40px;
+                toggle => { root.toggle(); }
+                next => { root.next(); }
+                previous => { root.previous(); }
+                toggle-shuffle => { root.toggle-shuffle(); }
+                cycle-repeat => { root.cycle-repeat(); }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                Text {
+                    width: Theme.caption-size * 4;
+                    text: root.position-text;
+                    font-size: Theme.caption-size;
+                    color: Theme.on-surface-variant;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                Groove {
+                    horizontal-stretch: 1;
+                    value: root.position-ms;
+                    maximum: max(root.duration-ms, 1);
+                    playing: root.playing;
+                    value-text: root.position-text + " of " + root.duration-text;
+                    seek(v) => { root.seek(v); }
+                }
+                Text {
+                    width: Theme.caption-size * 4;
+                    text: root.duration-text;
+                    font-size: Theme.caption-size;
+                    color: Theme.on-surface-variant;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        // Output, queue, volume.
+        HorizontalLayout {
+            width: root.compact ? 150px : 240px;
+            alignment: end;
+            spacing: Theme.space-xs;
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../icons/cast.svg");
+                label: root.controlling == "" ? "Devices" : "Controlling " + root.controlling;
+                active: root.controlling != "";
+                icon-size: 18px;
+                clicked => { root.show-devices(); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../icons/list-music.svg");
+                label: root.queue-open ? "Hide queue" : "Show queue";
+                active: root.queue-open;
+                icon-size: 18px;
+                clicked => { root.toggle-queue(); }
+            }
+            if !root.compact: VolumeControl {
+                volume: root.volume;
+                set-volume(v) => { root.set-volume(v); }
+            }
+        }
+    }
+}
+
+export component QueuePanel inherits Rectangle {
+    in property <[QueueRow]> queue;
+    callback close();
+    callback queue-jump(string);
+    callback queue-remove(string);
+    callback queue-move(string, int);
+    callback queue-clear();
+    callback save-queue-playlist(string);
+
+    background: Theme.surface-low;
+    VerticalLayout {
+        HorizontalLayout {
+            padding: Theme.space-lg;
+            padding-left: Theme.space-xl;
+            spacing: Theme.space-sm;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Queue"; font-size: Theme.headline-size; font-family: Theme.serif; color: Theme.on-surface; }
+                Muted { text: root.queue.length == 1 ? "1 track" : root.queue.length + " tracks"; font-size: Theme.caption-size; }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../icons/trash.svg");
+                label: "Clear the queue";
+                enabled: root.queue.length > 0;
+                icon-size: 18px;
+                clicked => { root.queue-clear(); }
+            }
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: @image-url("../icons/x.svg");
+                label: "Close the queue";
+                clicked => { root.close(); }
+            }
+        }
+        if root.queue.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            padding: Theme.space-xl;
+            Muted { text: "The queue is empty. Play an album, or add tracks with the + buttons."; wrap: word-wrap; horizontal-alignment: center; }
+        }
+        if root.queue.length > 0: ListView {
+            vertical-stretch: 1;
+            for q[i] in root.queue: Rectangle {
+                height: max(56px, Theme.row-height);
+                row-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    double-clicked => { root.queue-jump(q.uid); }
+                }
+                accessible-role: list-item;
+                accessible-label: (q.current ? "Playing: " : "") + q.title + ", " + q.artist + (q.unavailable ? ", unavailable" : "");
+                accessible-action-default => { root.queue-jump(q.uid); }
+                Rectangle {
+                    x: Theme.space-sm;
+                    width: parent.width - 2 * Theme.space-sm;
+                    border-radius: Theme.radius-sm;
+                    background: q.current ? Theme.primary-container : row-ta.has-hover ? Theme.surface-high : transparent;
+                    animate background { duration: Theme.fast; }
+                    HorizontalLayout {
+                        padding-left: Theme.space-md;
+                        padding-right: Theme.space-xs;
+                        spacing: Theme.space-sm;
+                        Rectangle {
+                            width: 18px;
+                            if q.current: Image {
+                                source: @image-url("../icons/audio-lines.svg");
+                                width: 16px;
+                                height: 16px;
+                                colorize: Theme.on-primary-container;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            Text {
+                                text: q.title;
+                                font-size: Theme.body-size;
+                                font-weight: q.current ? 700 : 500;
+                                color: q.unavailable ? Theme.on-surface-variant : q.current ? Theme.on-primary-container : Theme.on-surface;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: q.unavailable ? "Unavailable on this device" : q.artist;
+                                font-size: Theme.caption-size;
+                                color: q.unavailable ? Theme.error : Theme.on-surface-variant;
+                                overflow: elide;
+                            }
+                        }
+                        if row-ta.has-hover: HorizontalLayout {
+                            IconButton { y: (parent.height - self.height) / 2; size: 28px; icon-size: 14px; icon: @image-url("../icons/arrow-up.svg"); label: "Move " + q.title + " up"; enabled: i > 0; clicked => { root.queue-move(q.uid, i - 1); } }
+                            IconButton { y: (parent.height - self.height) / 2; size: 28px; icon-size: 14px; icon: @image-url("../icons/arrow-down.svg"); label: "Move " + q.title + " down"; enabled: i < root.queue.length - 1; clicked => { root.queue-move(q.uid, i + 1); } }
+                            IconButton { y: (parent.height - self.height) / 2; size: 28px; icon-size: 14px; icon: @image-url("../icons/x.svg"); label: "Remove " + q.title; clicked => { root.queue-remove(q.uid); } }
+                        }
+                        if !row-ta.has-hover: Text {
+                            text: q.duration;
+                            font-size: Theme.caption-size;
+                            color: Theme.on-surface-variant;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding: Theme.space-lg;
+            spacing: Theme.space-sm;
+            plname := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Playlist name";
+            }
+            PillButton {
+                text: "Save";
+                kind: ButtonKind.tonal;
+                enabled: plname.text != "" && root.queue.length > 0;
+                clicked => { root.save-queue-playlist(plname.text); plname.text = ""; }
+            }
+        }
+    }
+}
+
+// Full-window Now Playing: the cover is the hero; the art colour washes the
+// background; the record-label ring turns behind the cover while playing.
+export component NowPlaying inherits Rectangle {
+    in property <string> np-title;
+    in property <string> np-artist;
+    in property <string> np-album;
+    in property <image> np-art;
+    in property <bool> playing;
+    in property <float> position-ms;
+    in property <float> duration-ms;
+    in property <string> position-text;
+    in property <string> duration-text;
+    in property <float> volume;
+    in property <bool> shuffle;
+    in property <int> repeat;
+    in property <string> controlling;
+    in property <[QueueRow]> queue;
+    callback close();
+    callback toggle();
+    callback next();
+    callback previous();
+    callback seek(float);
+    callback set-volume(float);
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback queue-jump(string);
+    callback show-devices();
+
+    property <length> cover: min(self.height - 220px, (self.width - 3 * Theme.space-hero) * 0.5, 560px);
+    property <bool> turning: playing && !Theme.reduce-motion;
+
+    background: Theme.surface;
+    accessible-role: groupbox;
+    accessible-label: "Now Playing";
+    // Swallow clicks so the content below does not react.
+    TouchArea { }
+    // The art colour washes in from the top left.
+    Rectangle {
+        background: @linear-gradient(150deg, Theme.art.transparentize(Theme.dark ? 0.62 : 0.72) 0%, Theme.surface.transparentize(1) 70%);
+        animate background { duration: Theme.slow; }
+    }
+
+    IconButton {
+        x: Theme.space-lg;
+        y: Theme.space-lg;
+        icon: @image-url("../icons/chevron-down.svg");
+        label: "Close Now Playing";
+        tint: Theme.on-surface;
+        clicked => { root.close(); }
+    }
+
+    HorizontalLayout {
+        padding: Theme.space-hero;
+        padding-top: Theme.space-hero + Theme.space-lg;
+        spacing: Theme.space-hero;
+        alignment: center;
+        // Cover with the turning label behind it.
+        Rectangle {
+            width: root.cover;
+            height: root.cover;
+            y: (parent.height - self.height) / 2 - Theme.space-lg;
+            Scallop {
+                x: -root.cover * 0.06;
+                y: -root.cover * 0.06;
+                width: root.cover * 1.12;
+                height: root.cover * 1.12;
+                fill: Theme.art.transparentize(0.65);
+                opacity: root.playing ? 1 : 0;
+                animate opacity { duration: Theme.slow; }
+                transform-rotation: root.turning ? Math.mod(animation-tick() / 1ms * 0.006, 360) * 1deg : 0deg;
+            }
+            Cover {
+                width: parent.width;
+                height: parent.height;
+                source: root.np-art;
+                radius: root.playing ? Theme.radius-lg : Theme.radius-xl;
+                animate border-radius { duration: Theme.slow; }
+                drop-shadow-blur: 40px;
+                drop-shadow-offset-y: 16px;
+                drop-shadow-color: #00000055;
+            }
+        }
+        VerticalLayout {
+            min-width: 320px;
+            max-width: 520px;
+            alignment: center;
+            spacing: Theme.space-md;
+            Eyebrow { text: root.controlling == "" ? "NOW PLAYING" : "PLAYING ON " + root.controlling; }
+            DisplayTitle {
+                text: root.np-title == "" ? "Nothing playing" : root.np-title;
+                wrap: word-wrap;
+                max-height: Theme.display-size * 2.6;
+            }
+            Muted {
+                text: root.np-artist + (root.np-album == "" ? "" : " · " + root.np-album);
+                font-size: Theme.title-size;
+            }
+            Rectangle { height: Theme.space-md; }
+            Groove {
+                value: root.position-ms;
+                maximum: max(root.duration-ms, 1);
+                playing: root.playing;
+                thickness: 4px;
+                value-text: root.position-text + " of " + root.duration-text;
+                seek(v) => { root.seek(v); }
+            }
+            HorizontalLayout {
+                Text { text: root.position-text; font-size: Theme.caption-size; color: Theme.on-surface-variant; }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: root.duration-text; font-size: Theme.caption-size; color: Theme.on-surface-variant; }
+            }
+            Transport {
+                playing: root.playing;
+                shuffle: root.shuffle;
+                repeat: root.repeat;
+                size: 64px;
+                toggle => { root.toggle(); }
+                next => { root.next(); }
+                previous => { root.previous(); }
+                toggle-shuffle => { root.toggle-shuffle(); }
+                cycle-repeat => { root.cycle-repeat(); }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: Theme.space-lg;
+                VolumeControl {
+                    volume: root.volume;
+                    set-volume(v) => { root.set-volume(v); }
+                }
+                PillButton {
+                    text: root.controlling == "" ? "This computer" : root.controlling;
+                    icon: @image-url("../icons/cast.svg");
+                    has-icon: true;
+                    kind: ButtonKind.outlined;
+                    clicked => { root.show-devices(); }
+                }
+            }
+        }
+    }
+}

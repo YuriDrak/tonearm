@@ -4,6 +4,7 @@
 // profiles and AutoEQ import have their own widgets.
 
 import { Button, CheckBox, ComboBox, LineEdit, Slider, Palette, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 export struct FlagParam { key: string, label: string, value: bool }
 export struct ChoiceParam { key: string, label: string, options: [string], index: int }
@@ -85,25 +86,41 @@ component Param inherits HorizontalLayout {
 }
 
 component Card inherits Rectangle {
-    border-radius: 8px;
-    background: Palette.alternate-background.transparentize(40%);
+    border-radius: Theme.radius-lg;
+    background: Theme.surface-low;
     border-width: 1px;
-    border-color: Palette.border.transparentize(50%);
+    border-color: transparent;
 }
 
 export component DspPage inherits VerticalLayout {
-    padding: 16px;
-    spacing: 10px;
+    padding: Theme.space-xxl;
+    padding-top: Theme.space-xl;
+    spacing: Theme.space-md;
 
     HorizontalLayout {
-        spacing: 10px;
-        Text { text: "Sound"; font-size: 20px; font-weight: 700; vertical-alignment: center; }
-        Text {
-            text: "Output: " + DspUi.output-label + "  ·  " + DspUi.profile-text;
-            vertical-alignment: center;
+        spacing: Theme.space-md;
+        VerticalLayout {
             horizontal-stretch: 1;
-            overflow: elide;
-            color: Palette.foreground.transparentize(30%);
+            spacing: Theme.space-xs;
+            Text {
+                text: "OUTPUT: " + DspUi.output-label;
+                font-size: Theme.eyebrow-size;
+                font-weight: 700;
+                letter-spacing: Theme.rem * 0.06;
+                color: Theme.on-surface-variant;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                Text { text: "Sound"; font-family: Theme.serif; font-size: Theme.display-size; font-weight: 500; color: Theme.on-surface; }
+                Text {
+                    text: DspUi.profile-text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    color: Theme.on-surface-variant;
+                }
+            }
         }
         CheckBox {
             text: "Bypass on this output";
@@ -172,7 +189,7 @@ export component DspPage inherits VerticalLayout {
                     Rectangle {
                         height: 220px;
                         border-radius: 6px;
-                        background: Palette.background;
+                        background: Theme.surface;
                         clip: true;
                         Path {
                             width: parent.width;
@@ -180,7 +197,7 @@ export component DspPage inherits VerticalLayout {
                             viewbox-width: 1000;
                             viewbox-height: 300;
                             commands: "M 0 150 L 1000 150";
-                            stroke: Palette.border;
+                            stroke: Theme.outline-variant;
                             stroke-width: 1px;
                         }
                         Path {
@@ -189,7 +206,7 @@ export component DspPage inherits VerticalLayout {
                             viewbox-width: 1000;
                             viewbox-height: 300;
                             commands: DspUi.curve;
-                            stroke: Palette.accent-background;
+                            stroke: Theme.art;
                             stroke-width: 2px;
                             accessible-role: image;
                             accessible-label: "Equalizer response curve";
@@ -238,7 +255,7 @@ export component DspPage inherits VerticalLayout {
                     }
                     if DspUi.peq.length == 0: Text {
                         text: "No filters. Add one, or import an AutoEQ profile for your headphones.";
-                        color: Palette.foreground.transparentize(40%);
+                        color: Theme.on-surface-variant;
                     }
                     for f[i] in DspUi.peq: HorizontalLayout {
                         spacing: 8px;
@@ -273,7 +290,7 @@ export component DspPage inherits VerticalLayout {
                     padding: 12px;
                     spacing: 4px;
                     Heading { text: s.title; }
-                    if s.note != "": Text { text: s.note; font-size: 11px; wrap: word-wrap; color: Palette.foreground.transparentize(40%); }
+                    if s.note != "": Text { text: s.note; font-size: 11px; wrap: word-wrap; color: Theme.on-surface-variant; }
                     HorizontalLayout {
                         spacing: 16px;
                         alignment: start;

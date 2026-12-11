@@ -1,0 +1,545 @@
+// Library pages: Home, Albums, Artists, the track list / detail view and
+// Playlists (docs/desktop-ui.md §3).
+
+import { ListView, ScrollView, LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { AlbumRow, ArtistRow, TrackRow, PlaylistRow } from "../types.slint";
+import { PillButton, ButtonKind, IconButton, Chip, Eyebrow, DisplayTitle, SectionTitle, Muted, EmptyState, Skeleton } from "../components/controls.slint";
+import { Cover, AlbumTile, AlbumGrid, ArtistGrid, TrackLine } from "../components/media.slint";
+
+// Page header: eyebrow + serif title + actions on the right.
+export component PageHeader inherits HorizontalLayout {
+    in property <string> eyebrow;
+    in property <string> title;
+    in property <length> gutter: Theme.space-xxl;
+    padding-left: gutter;
+    padding-right: gutter;
+    padding-top: Theme.space-xl;
+    padding-bottom: Theme.space-lg;
+    spacing: Theme.space-md;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: end;
+        spacing: Theme.space-xs;
+        if root.eyebrow != "": Eyebrow { text: root.eyebrow; }
+        DisplayTitle { text: root.title; }
+    }
+    @children
+}
+
+// A horizontally scrolling row of album tiles (Home).
+component AlbumShelf inherits VerticalLayout {
+    in property <string> title;
+    in property <[AlbumRow]> albums;
+    in property <length> gutter;
+    callback open(int);
+    callback play(int);
+    spacing: Theme.space-md;
+    HorizontalLayout {
+        padding-left: root.gutter;
+        Eyebrow { text: root.title; }
+    }
+    Flickable {
+        height: 160px + Theme.body-size * 3.4;
+        content-width: root.gutter * 2 + root.albums.length * (160px + Theme.space-xl);
+        for a[i] in root.albums: AlbumTile {
+            x: root.gutter + i * (160px + Theme.space-xl);
+            y: 0;
+            width: 160px;
+            height: parent.height;
+            album: a;
+            open => { root.open(a.id); }
+            play => { root.play(a.id); }
+        }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    in property <[AlbumRow]> recent-played;
+    in property <[AlbumRow]> recent-added;
+    in property <[TrackRow]> top-tracks;
+    in property <bool> loading;
+    in property <length> gutter;
+    callback open-album(int);
+    callback play-album(int);
+    callback play-top-track(int);
+    callback add-music();
+
+    property <AlbumRow> hero: recent-played.length > 0 ? recent-played[0] : recent-added.length > 0 ? recent-added[0] : { id: -1 };
+
+    if root.hero.id < 0 && !root.loading: EmptyState {
+        icon: @image-url("../icons/disc-3.svg");
+        title: "Your library is empty";
+        message: "Add a music folder, or a Navidrome or Jellyfin server, to start listening.";
+        action: "Add music";
+        acted => { root.add-music(); }
+    }
+    if root.hero.id >= 0: ScrollView {
+        VerticalLayout {
+            alignment: start;
+            padding-bottom: Theme.space-xxl;
+            spacing: Theme.space-xxl;
+            // Hero: "Jump back in".
+            HorizontalLayout {
+                padding-left: root.gutter;
+                padding-right: root.gutter;
+                padding-top: Theme.space-xxl;
+                spacing: Theme.space-xxl;
+                Cover {
+                    width: 220px;
+                    height: 220px;
+                    source: root.hero.art;
+                    radius: Theme.radius-lg;
+                    drop-shadow-blur: 24px;
+                    drop-shadow-offset-y: 8px;
+                    drop-shadow-color: #00000040;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.space-sm;
+                    Eyebrow { text: root.recent-played.length > 0 ? "JUMP BACK IN" : "NEW IN YOUR LIBRARY"; }
+                    DisplayTitle { text: root.hero.title; }
+                    Muted {
+                        text: root.hero.artist + " · " + root.hero.detail;
+                        font-size: Theme.title-size;
+                    }
+                    HorizontalLayout {
+                        padding-top: Theme.space-md;
+                        spacing: Theme.space-sm;
+                        alignment: start;
+                        PillButton {
+                            text: "Play";
+                            icon: @image-url("../icons/play.svg");
+                            has-icon: true;
+                            clicked => { root.play-album(root.hero.id); }
+                        }
+                        PillButton {
+                            text: "Open album";
+                            kind: ButtonKind.tonal;
+                            clicked => { root.open-album(root.hero.id); }
+                        }
+                    }
+                }
+            }
+            if root.recent-played.length > 1: AlbumShelf {
+                title: "RECENTLY PLAYED";
+                albums: root.recent-played;
+                gutter: root.gutter;
+                open(id) => { root.open-album(id); }
+                play(id) => { root.play-album(id); }
+            }
+            if root.recent-added.length > 0: AlbumShelf {
+                title: "RECENTLY ADDED";
+                albums: root.recent-added;
+                gutter: root.gutter;
+                open(id) => { root.open-album(id); }
+                play(id) => { root.play-album(id); }
+            }
+            if root.top-tracks.length > 0: VerticalLayout {
+                padding-left: root.gutter - Theme.space-md;
+                padding-right: root.gutter - Theme.space-md;
+                spacing: Theme.space-xs;
+                HorizontalLayout {
+                    padding-left: Theme.space-md;
+                    padding-bottom: Theme.space-sm;
+                    Eyebrow { text: "MOST PLAYED"; }
+                }
+                for t[i] in root.top-tracks: TrackLine {
+                    height: Theme.row-height;
+                    track: t;
+                    play => { root.play-top-track(i); }
+                }
+            }
+        }
+    }
+}
+
+export component AlbumsPage inherits Rectangle {
+    in property <[AlbumRow]> albums;
+    in property <int> sort;
+    in property <bool> loading;
+    in property <length> gutter;
+    in-out property <bool> as-list;
+    callback open-album(int);
+    callback play-album(int);
+    callback set-sort(int);
+    callback add-music();
+
+    VerticalLayout {
+        PageHeader {
+            eyebrow: root.albums.length == 0 ? "" : root.albums.length + " ALBUMS";
+            title: "Albums";
+            gutter: root.gutter;
+            HorizontalLayout {
+                alignment: end;
+                spacing: Theme.space-sm;
+                Chip { text: "Artist"; selected: root.sort == 0; clicked => { root.set-sort(0); } }
+                Chip { text: "Title"; selected: root.sort == 1; clicked => { root.set-sort(1); } }
+                Chip { text: "Year"; selected: root.sort == 2; clicked => { root.set-sort(2); } }
+                Chip { text: "Recently added"; selected: root.sort == 3; clicked => { root.set-sort(3); } }
+                Rectangle { width: Theme.space-sm; }
+                IconButton {
+                    icon: @image-url("../icons/layout-grid.svg");
+                    label: "Show as grid";
+                    active: !root.as-list;
+                    clicked => { root.as-list = false; }
+                }
+                IconButton {
+                    icon: @image-url("../icons/list.svg");
+                    label: "Show as list";
+                    active: root.as-list;
+                    clicked => { root.as-list = true; }
+                }
+            }
+        }
+        if root.loading && root.albums.length == 0: Rectangle {
+            vertical-stretch: 1;
+            for i in 12: Skeleton {
+                x: root.gutter + Math.mod(i, 6) * 190px;
+                y: Math.floor(i / 6) * 240px;
+                width: 168px;
+                height: 168px;
+                border-radius: Theme.radius-md;
+            }
+        }
+        if !root.loading && root.albums.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: @image-url("../icons/disc-3.svg");
+            title: "No albums yet";
+            message: "Add a music folder, or a Navidrome or Jellyfin server.";
+            action: "Add music";
+            acted => { root.add-music(); }
+        }
+        if root.albums.length > 0 && !root.as-list: AlbumGrid {
+            vertical-stretch: 1;
+            albums: root.albums;
+            gutter: root.gutter;
+            open(id) => { root.open-album(id); }
+            play(id) => { root.play-album(id); }
+        }
+        if root.albums.length > 0 && root.as-list: ListView {
+            vertical-stretch: 1;
+            for a in root.albums: Rectangle {
+                height: max(64px, Theme.row-height);
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-album(a.id); }
+                }
+                accessible-role: list-item;
+                accessible-label: a.title + ", " + a.artist;
+                accessible-action-default => { root.open-album(a.id); }
+                Rectangle {
+                    x: root.gutter - Theme.space-md;
+                    width: parent.width - 2 * (root.gutter - Theme.space-md);
+                    border-radius: Theme.radius-sm;
+                    background: ta.has-hover ? Theme.surface-high : transparent;
+                    animate background { duration: Theme.fast; }
+                    HorizontalLayout {
+                        padding-left: Theme.space-md;
+                        padding-right: Theme.space-md;
+                        spacing: Theme.space-lg;
+                        Cover {
+                            width: 48px;
+                            height: 48px;
+                            y: (parent.height - self.height) / 2;
+                            radius: Theme.radius-sm;
+                            source: a.art;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text { text: a.title; font-size: Theme.body-size; font-weight: 600; color: Theme.on-surface; overflow: elide; }
+                            Text { text: a.artist; font-size: Theme.label-size; color: Theme.on-surface-variant; overflow: elide; }
+                        }
+                        Text { text: a.detail; font-size: Theme.label-size; color: Theme.on-surface-variant; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ArtistsPage inherits Rectangle {
+    in property <[ArtistRow]> artists;
+    in property <bool> loading;
+    in property <length> gutter;
+    callback open-artist(int);
+
+    VerticalLayout {
+        PageHeader {
+            eyebrow: root.artists.length == 0 ? "" : root.artists.length + " ARTISTS";
+            title: "Artists";
+            gutter: root.gutter;
+        }
+        if !root.loading && root.artists.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: @image-url("../icons/user-round.svg");
+            title: "No artists yet";
+            message: "Artists appear here once your music is scanned.";
+        }
+        if root.artists.length > 0: ArtistGrid {
+            vertical-stretch: 1;
+            artists: root.artists;
+            gutter: root.gutter;
+            open(id) => { root.open-artist(id); }
+        }
+    }
+}
+
+// Track list: all tracks, search results, or an album / artist / playlist
+// with its header (`kind`: 0 list, 1 album, 2 artist, 3 playlist).
+export component TracksPage inherits Rectangle {
+    in property <int> kind;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> art;
+    in property <[TrackRow]> tracks;
+    in property <[AlbumRow]> albums;
+    in property <bool> can-go-back;
+    in property <string> current-title;
+    in property <length> gutter;
+    callback back();
+    callback play-track(int);
+    callback queue-track(int, bool);
+    callback play-all(bool);
+    callback queue-all();
+    callback open-album(int);
+    callback play-album(int);
+
+    VerticalLayout {
+        if root.kind != 0 && root.can-go-back: HorizontalLayout {
+            padding-left: root.gutter - Theme.space-sm;
+            padding-top: Theme.space-md;
+            IconButton {
+                icon: @image-url("../icons/chevron-left.svg");
+                label: "Back";
+                tint: Theme.on-surface;
+                clicked => { root.back(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        // Detail header: cover (round for artists) + serif title.
+        if root.kind != 0: HorizontalLayout {
+            padding-left: root.gutter;
+            padding-right: root.gutter;
+            padding-top: root.can-go-back ? Theme.space-xs : Theme.space-xl;
+            padding-bottom: Theme.space-xl;
+            spacing: Theme.space-xxl;
+            Cover {
+                width: 196px;
+                height: 196px;
+                source: root.art;
+                radius: root.kind == 2 ? 98px : Theme.radius-lg;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: #00000040;
+            }
+            VerticalLayout {
+                alignment: end;
+                spacing: Theme.space-sm;
+                Eyebrow { text: root.kind == 1 ? "ALBUM" : root.kind == 2 ? "ARTIST" : "PLAYLIST"; }
+                DisplayTitle {
+                    text: root.title;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    max-height: Theme.display-size * 2.6;
+                }
+                Muted {
+                    text: root.subtitle;
+                    font-size: Theme.title-size;
+                }
+                HorizontalLayout {
+                    padding-top: Theme.space-md;
+                    spacing: Theme.space-sm;
+                    alignment: start;
+                    PillButton {
+                        text: "Play";
+                        icon: @image-url("../icons/play.svg");
+                        has-icon: true;
+                        enabled: root.tracks.length > 0;
+                        clicked => { root.play-all(false); }
+                    }
+                    PillButton {
+                        text: "Shuffle";
+                        icon: @image-url("../icons/shuffle.svg");
+                        has-icon: true;
+                        kind: ButtonKind.tonal;
+                        enabled: root.tracks.length > 0;
+                        clicked => { root.play-all(true); }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("../icons/list-end.svg");
+                        label: "Add all to the queue";
+                        clicked => { root.queue-all(); }
+                    }
+                }
+            }
+        }
+        if root.kind == 0: PageHeader {
+            title: root.title;
+            eyebrow: root.tracks.length + " TRACKS";
+            gutter: root.gutter;
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: "Play all";
+                icon: @image-url("../icons/play.svg");
+                has-icon: true;
+                enabled: root.tracks.length > 0;
+                clicked => { root.play-all(false); }
+            }
+            PillButton {
+                y: (parent.height - self.height) / 2;
+                text: "Shuffle";
+                kind: ButtonKind.tonal;
+                enabled: root.tracks.length > 0;
+                clicked => { root.play-all(true); }
+            }
+        }
+        // An artist's albums above their tracks.
+        if root.kind == 2 && root.albums.length > 0: VerticalLayout {
+            vertical-stretch: 0;
+            alignment: start;
+            spacing: Theme.space-md;
+            padding-bottom: Theme.space-lg;
+            HorizontalLayout {
+                padding-left: root.gutter;
+                Eyebrow { text: "ALBUMS"; }
+            }
+            Flickable {
+                height: 132px + Theme.body-size * 3.4;
+                content-width: root.gutter * 2 + root.albums.length * (132px + Theme.space-lg);
+                for a[i] in root.albums: AlbumTile {
+                    x: root.gutter + i * (132px + Theme.space-lg);
+                    y: 0;
+                    width: 132px;
+                    height: parent.height;
+                    album: a;
+                    open => { root.open-album(a.id); }
+                    play => { root.play-album(a.id); }
+                }
+            }
+        }
+        if root.tracks.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: @image-url("../icons/search.svg");
+            title: "Nothing here";
+            message: root.kind == 0 ? "No tracks match." : "This list has no playable tracks.";
+        }
+        if root.tracks.length > 0: ListView {
+            vertical-stretch: 1;
+            for t[i] in root.tracks: Rectangle {
+                height: Theme.row-height;
+                TrackLine {
+                    x: root.gutter - Theme.space-md;
+                    width: parent.width - 2 * (root.gutter - Theme.space-md);
+                    track: t;
+                    show-album: root.kind != 1;
+                    current: t.title == root.current-title && root.current-title != "";
+                    play => { root.play-track(i); }
+                    play-next => { root.queue-track(i, true); }
+                    add => { root.queue-track(i, false); }
+                }
+            }
+        }
+    }
+}
+
+export component PlaylistsPage inherits Rectangle {
+    in property <[PlaylistRow]> playlists;
+    in property <length> gutter;
+    callback open-playlist(int);
+    callback import-playlist(string);
+    callback export-playlist(int, string);
+    callback delete-playlist(int);
+
+    VerticalLayout {
+        PageHeader {
+            title: "Playlists";
+            eyebrow: root.playlists.length == 0 ? "" : root.playlists.length + " PLAYLISTS";
+            gutter: root.gutter;
+        }
+        HorizontalLayout {
+            padding-left: root.gutter;
+            padding-right: root.gutter;
+            padding-bottom: Theme.space-lg;
+            spacing: Theme.space-sm;
+            m3u := LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "M3U file to import, or a file or folder to export to";
+            }
+            PillButton {
+                text: "Import M3U";
+                kind: ButtonKind.tonal;
+                clicked => { root.import-playlist(m3u.text); }
+            }
+        }
+        if root.playlists.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: @image-url("../icons/list-music.svg");
+            title: "No playlists yet";
+            message: "Import an M3U file, or save the queue as a playlist from the queue panel.";
+        }
+        if root.playlists.length > 0: ListView {
+            vertical-stretch: 1;
+            for p in root.playlists: Rectangle {
+                height: max(68px, Theme.row-height);
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-playlist(p.id); }
+                }
+                accessible-role: list-item;
+                accessible-label: p.name;
+                accessible-action-default => { root.open-playlist(p.id); }
+                Rectangle {
+                    x: root.gutter - Theme.space-md;
+                    width: parent.width - 2 * (root.gutter - Theme.space-md);
+                    border-radius: Theme.radius-sm;
+                    background: ta.has-hover ? Theme.surface-high : transparent;
+                    animate background { duration: Theme.fast; }
+                    HorizontalLayout {
+                        padding-left: Theme.space-md;
+                        padding-right: Theme.space-sm;
+                        spacing: Theme.space-lg;
+                        // Playlists are "pages": a rounded square with one sharp corner.
+                        Rectangle {
+                            width: 48px;
+                            height: 48px;
+                            y: (parent.height - self.height) / 2;
+                            border-top-left-radius: Theme.radius-sm;
+                            border-bottom-left-radius: Theme.radius-sm;
+                            border-bottom-right-radius: Theme.radius-sm;
+                            border-top-right-radius: 2px;
+                            background: Theme.primary-container;
+                            Image {
+                                source: @image-url("../icons/list-music.svg");
+                                width: 22px;
+                                height: 22px;
+                                colorize: Theme.on-primary-container;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text { text: p.name; font-size: Theme.body-size; font-weight: 600; color: Theme.on-surface; overflow: elide; }
+                            Text { text: p.detail; font-size: Theme.label-size; color: Theme.on-surface-variant; overflow: elide; }
+                        }
+                        PillButton {
+                            y: (parent.height - self.height) / 2;
+                            text: "Export";
+                            kind: ButtonKind.text;
+                            clicked => { root.export-playlist(p.id, m3u.text); }
+                        }
+                        PillButton {
+                            y: (parent.height - self.height) / 2;
+                            text: "Delete";
+                            kind: ButtonKind.text;
+                            danger: true;
+                            clicked => { root.delete-playlist(p.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
