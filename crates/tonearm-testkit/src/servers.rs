@@ -24,12 +24,18 @@ pub struct FakeSong {
 }
 
 /// A running HTTP server; stops when dropped.
+/// Client port and `Range` header of each request.
+pub type PeerLog = Arc<Mutex<Vec<(u16, Option<String>)>>>;
+
 pub struct HttpFake {
     pub base_url: String,
     server: Arc<tiny_http::Server>,
     thread: Option<JoinHandle<()>>,
     /// Request paths (with query) in arrival order.
     pub requests: Arc<Mutex<Vec<String>>>,
+    /// Client port and `Range` header of each request, in arrival order: a
+    /// new port is a new connection.
+    pub peers: PeerLog,
     /// Bytes per second for file and byte bodies (0 = unlimited). The server
     /// answers one request at a time, like a saturated home link.
     rate: Arc<std::sync::atomic::AtomicU64>,
@@ -82,8 +88,31 @@ pub enum Reply {
 }
 
 impl HttpFake {
-    /// Serves `handler` on 127.0.0.1 (random port).
+    /// Serves `handler` on 127.0.0.1 (random port), one request at a time
+    /// (a saturated home link: a second request waits for the first body).
     pub fn start<F>(handler: F) -> HttpFake
+    where
+        F: Fn(&str, &str, &HashMap<String, String>, &HashMap<String, String>, &str) -> Reply
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self::start_with(handler, false)
+    }
+
+    /// Like [`HttpFake::start`], but bodies are sent concurrently, as real
+    /// servers (Navidrome, Jellyfin, a reverse proxy) do.
+    pub fn start_concurrent<F>(handler: F) -> HttpFake
+    where
+        F: Fn(&str, &str, &HashMap<String, String>, &HashMap<String, String>, &str) -> Reply
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self::start_with(handler, true)
+    }
+
+    fn start_with<F>(handler: F, concurrent: bool) -> HttpFake
     where
         F: Fn(&str, &str, &HashMap<String, String>, &HashMap<String, String>, &str) -> Reply
             + Send
@@ -97,7 +126,14 @@ impl HttpFake {
         );
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
         let rate: Arc<std::sync::atomic::AtomicU64> = Arc::default();
-        let (srv, log, rate2) = (server.clone(), requests.clone(), rate.clone());
+        let peers: PeerLog = Arc::default();
+        let (srv, log, rate2, peers2) = (
+            server.clone(),
+            requests.clone(),
+            rate.clone(),
+            peers.clone(),
+        );
+        let handler = Arc::new(handler);
         let thread = std::thread::spawn(move || {
             for mut req in srv.incoming_requests() {
                 let url = req.url().to_owned();
@@ -116,11 +152,22 @@ impl HttpFake {
                         )
                     })
                     .collect();
+                peers2.lock().unwrap().push((
+                    req.remote_addr().map_or(0, |a| a.port()),
+                    headers.get("range").cloned(),
+                ));
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
                 let reply = handler(req.method().as_str(), path, &q, &headers, &body);
                 let bps = rate2.load(std::sync::atomic::Ordering::Relaxed);
-                let _ = respond(req, reply, headers.get("range").map(String::as_str), bps);
+                let range = headers.get("range").cloned();
+                if concurrent {
+                    std::thread::spawn(move || {
+                        let _ = respond(req, reply, range.as_deref(), bps);
+                    });
+                } else {
+                    let _ = respond(req, reply, range.as_deref(), bps);
+                }
             }
         });
         HttpFake {
@@ -128,6 +175,7 @@ impl HttpFake {
             server,
             thread: Some(thread),
             requests,
+            peers,
             rate,
         }
     }

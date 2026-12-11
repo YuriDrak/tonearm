@@ -227,3 +227,131 @@ fn a_burst_of_seeks_never_deadlocks() {
     }
     assert!(t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
 }
+
+/// A read near the end (a tag probe: ID3v1/APE, 160 bytes before the end
+/// on the owner's FLACs) is served from the tail, fetched alongside the
+/// download once the length is known: the download from the start keeps
+/// going and reading on needs no new request. It used to cancel the
+/// download, and the decoder's next read reopened it.
+#[test]
+fn tag_reads_at_the_end_keep_the_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("audio.flac");
+    let data = bytes(2_000_000);
+    std::fs::write(&f, &data).unwrap();
+    let audio = f.clone();
+    let srv = HttpFake::start_concurrent(move |_, _, _, _, _| Reply::File(audio.clone()));
+    srv.set_rate(1024 * 1024);
+    let url = format!("{}/audio.flac", srv.base_url);
+    let mut r = Client::default().stream(&url).unwrap();
+    let mut b = vec![0u8; 4096];
+    r.read_exact(&mut b).unwrap();
+    // Half of the file has arrived.
+    std::thread::sleep(Duration::from_millis(1_000));
+    r.seek(SeekFrom::End(-160)).unwrap();
+    let mut tag = [0u8; 128];
+    r.read_exact(&mut tag).unwrap();
+    assert_eq!(&tag[..], &data[2_000_000 - 160..2_000_000 - 32]);
+    r.seek(SeekFrom::Start(4096)).unwrap();
+    let mut v = vec![0u8; 500_000];
+    r.read_exact(&mut v).unwrap();
+    assert_eq!(v, data[4096..504_096]);
+    let ranges: Vec<String> = srv
+        .peers
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, r)| r.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        ranges,
+        [
+            "bytes=0-".to_owned(),
+            format!("bytes={}-1999999", 2_000_000 - 16 * 1024)
+        ],
+        "the download was restarted"
+    );
+}
+
+/// A decoder seek that bisects (FLAC without a seek table) reads a little at
+/// many far offsets. Each probe is a bounded request whose connection is
+/// reused by the next: through a tunnel a new TLS connection per probe cost
+/// 0.3-0.5 s, and a resume at 111 s took 5 s on the owner's phone.
+#[test]
+fn bisecting_seeks_reuse_one_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("audio.flac");
+    let data = bytes(10_000_000);
+    std::fs::write(&f, &data).unwrap();
+    let srv = server(&f);
+    srv.set_rate(2 * 1024 * 1024);
+    let url = format!("{}/audio.flac", srv.base_url);
+    let mut r = Client::default().stream(&url).unwrap();
+    let mut b = vec![0u8; 4096];
+    r.read_exact(&mut b).unwrap();
+    // Bisection towards 4 MB, as symphonia's FLAC reader does.
+    let (mut lo, mut hi) = (0u64, 9_900_000u64);
+    for _ in 0..10 {
+        let mid = (lo + hi) / 2;
+        r.seek(SeekFrom::Start(mid)).unwrap();
+        r.read_exact(&mut b).unwrap();
+        assert_eq!(&b[..], &data[mid as usize..mid as usize + 4096]);
+        if mid < 4_000_000 { lo = mid } else { hi = mid }
+    }
+    let peers = srv.peers.lock().unwrap().clone();
+    // Without the first request and the tail prefetch.
+    let tail = format!("bytes={}-9999999", 10_000_000 - 16 * 1024);
+    let probes: Vec<_> = peers[1..]
+        .iter()
+        .filter(|(_, r)| r.as_deref() != Some(tail.as_str()))
+        .cloned()
+        .collect();
+    // Bounded, except where the decoder read on past a window (an
+    // open-ended continuation).
+    let open = probes
+        .iter()
+        .filter(|(_, r)| r.as_deref().is_some_and(|r| r.ends_with('-')));
+    assert!(open.count() <= 1, "probes must be bounded: {probes:?}");
+    // Connections over the whole run: the first (cut by the first seek), the
+    // tail prefetch's (pooled afterwards) and at most two for the probes.
+    // A new connection per probe (the old reader) makes 1 + 1 + probes.
+    let conns: std::collections::HashSet<u16> = peers.iter().map(|(p, _)| *p).collect();
+    assert!(
+        conns.len() <= 4,
+        "{} connections for {} probes: {peers:?}",
+        conns.len(),
+        probes.len()
+    );
+}
+
+/// A server that answers one request at a time holds the tail prefetch
+/// until the whole body is sent. The tag read must not wait for that: after
+/// a bounded wait the download moves to the tail.
+#[test]
+fn tag_reads_do_not_wait_for_a_serializing_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("audio.flac");
+    let data = bytes(8_000_000);
+    std::fs::write(&f, &data).unwrap();
+    let srv = server(&f);
+    srv.set_rate(1024 * 1024); // the whole body: ~8 s
+    let url = format!("{}/audio.flac", srv.base_url);
+    let mut r = Client::default().stream(&url).unwrap();
+    let mut b = vec![0u8; 4096];
+    r.read_exact(&mut b).unwrap();
+    let t = Instant::now();
+    r.seek(SeekFrom::End(-160)).unwrap();
+    let mut tag = [0u8; 128];
+    r.read_exact(&mut tag).unwrap();
+    assert_eq!(&tag[..], &data[8_000_000 - 160..8_000_000 - 32]);
+    assert!(
+        t.elapsed() < Duration::from_millis(2_500),
+        "{:?}",
+        t.elapsed()
+    );
+    // And back to the start (the head cache, then the download again).
+    r.seek(SeekFrom::Start(0)).unwrap();
+    let mut v = vec![0u8; 300_000];
+    r.read_exact(&mut v).unwrap();
+    assert_eq!(v, data[..300_000]);
+}

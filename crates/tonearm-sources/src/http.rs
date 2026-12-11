@@ -276,8 +276,17 @@ const URGENT_AHEAD: usize = 1024 * 1024;
 const WAIT_GAP: u64 = 512 * 1024;
 /// A read waits this long for bytes before failing.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// A read waits this long for the tail prefetch before moving the download.
+const TAIL_WAIT: Duration = Duration::from_secs(1);
 /// Size of one network read.
 const PIECE: usize = 32 * 1024;
+/// First request after a seek is bounded to this (see `download`).
+const PROBE_WINDOW: u64 = 64 * 1024;
+/// Reads this close to the end (tags, indexes) are served by a separate
+/// bounded request and do not cancel the download. Fetched as soon as the
+/// length is known: format probes read the ID3v1/APE footer before the
+/// first packet, and on a tunnelled link that request cost ~1 s in series.
+const TAIL_BYTES: u64 = 16 * 1024;
 
 #[derive(Debug, Default)]
 struct StreamState {
@@ -285,6 +294,11 @@ struct StreamState {
     base: u64,
     data: Vec<u8>,
     head: Vec<u8>,
+    /// The last bytes of the resource and their offset (see [`TAIL_BYTES`]).
+    tail: Vec<u8>,
+    tail_base: u64,
+    /// The tail prefetch is in flight.
+    tail_pending: bool,
     len: Option<u64>,
     /// The server answers range requests (206).
     ranges: bool,
@@ -299,6 +313,9 @@ struct StreamState {
     reader_pos: u64,
     content_type: Option<String>,
     closed: bool,
+    /// Cancelled probe bodies still being drained (their connections are
+    /// about to return to the pool).
+    draining: u32,
 }
 
 impl StreamState {
@@ -402,8 +419,14 @@ impl StreamReader {
         self.len().is_some()
     }
 
+    /// Bytes `first..=last` with one bounded request.
+    fn fetch(&self, first: u64, last: u64) -> io::Result<Vec<u8>> {
+        fetch_range(&self.agent, &self.url, self.auth.as_deref(), first, last)
+    }
+
     /// Starts a download at `start` (a new job; the previous one stops).
     fn start(&self, start: u64, first: bool) {
+        tracing::debug!(offset = start, first, "stream request");
         let job = {
             let mut st = self.shared.lock();
             st.job += 1;
@@ -434,8 +457,16 @@ impl StreamReader {
 
 /// Body of one download job. Appends to the shared buffer until the end of
 /// the resource, an error, or the job is superseded.
+///
+/// After a seek (a job that is not the first, on a server with ranges) the
+/// first request is bounded to [`PROBE_WINDOW`]: decoders seek by probing
+/// (FLAC bisects), and an abandoned bounded body is drained in a few ms so
+/// its keep-alive connection returns to the pool. Each probe then costs one
+/// round trip instead of a new TCP + TLS connection (~0.3-0.5 s through a
+/// tunnel). When the window is read through, an open-ended request
+/// continues from its end on the same connection.
 fn download(
-    shared: &StreamShared,
+    shared: &std::sync::Arc<StreamShared>,
     agent: &ureq::Agent,
     url: &str,
     auth: Option<&str>,
@@ -453,119 +484,242 @@ fn download(
         }
     };
     let mut urgent = Some(AudioFetch::begin());
-    let mut req = agent.get(url).header("Range", format!("bytes={start}-"));
-    if let Some(a) = auth {
-        req = req.header("Authorization", a);
-    }
-    let resp = match req.call() {
-        Ok(r) => r,
-        Err(e) => return fail(format!("{url}: {e}")),
+    let (ranges, len) = {
+        let st = shared.lock();
+        (st.ranges, st.len)
     };
-    let status = resp.status().as_u16();
-    let ranged = status == 206;
-    // A server that ignores the range sends the whole body: skip to `start`.
-    let mut skip = if ranged { 0 } else { start };
+    let mut at = start;
+    let mut window = (!first && ranges).then_some(PROBE_WINDOW);
+    // A cancelled probe is finishing on a keep-alive connection: waiting a
+    // few ms for it beats a new connection (a TCP + TLS handshake).
     {
         let mut st = shared.lock();
-        if !current(&st) {
-            return;
+        let until = Instant::now() + Duration::from_millis(300);
+        while st.draining > 0 && current(&st) && Instant::now() < until {
+            st = shared
+                .cv
+                .wait_timeout(st, Duration::from_millis(20))
+                .map(|(g, _)| g)
+                .unwrap_or_else(|e| e.into_inner().0);
         }
-        if first {
-            st.ranges = ranged;
-            st.content_type = resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            st.len = if ranged {
-                resp.headers()
-                    .get("content-range")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.rsplit('/').next())
-                    .and_then(|t| t.parse().ok())
-            } else {
-                resp.body().content_length().or_else(|| {
-                    resp.headers()
-                        .get("content-length")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.parse().ok())
-                })
-            };
-        }
-        st.ready = true;
-        shared.cv.notify_all();
     }
-    let mut body = resp.into_body().into_reader();
     let mut piece = vec![0u8; PIECE];
     loop {
-        let n = match body.read(&mut piece) {
-            Ok(0) => {
-                let mut st = shared.lock();
-                if current(&st) {
-                    st.done = true;
+        let range = match window {
+            Some(w) => {
+                let last = len.map_or(at + w, |l| (at + w).min(l)).saturating_sub(1);
+                format!("bytes={at}-{last}")
+            }
+            None => format!("bytes={at}-"),
+        };
+        let mut req = agent.get(url).header("Range", range);
+        if let Some(a) = auth {
+            req = req.header("Authorization", a);
+        }
+        let resp = match req.call() {
+            Ok(r) => r,
+            Err(e) => return fail(format!("{url}: {e}")),
+        };
+        let ranged = resp.status().as_u16() == 206;
+        if !ranged {
+            window = None;
+        }
+        // A server that ignores the range sends the whole body: skip to `at`.
+        let mut skip = if ranged { 0 } else { at };
+        {
+            let mut st = shared.lock();
+            // Cancelled while waiting for the response: an open-ended body is
+            // dropped; a probe is drained below.
+            if !current(&st) && window.is_none() {
+                return;
+            }
+            if first && at == start {
+                st.ranges = ranged;
+                st.content_type = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                st.len = if ranged {
+                    resp.headers()
+                        .get("content-range")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.rsplit('/').next())
+                        .and_then(|t| t.parse().ok())
+                } else {
+                    resp.body().content_length().or_else(|| {
+                        resp.headers()
+                            .get("content-length")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.parse().ok())
+                    })
+                };
+            }
+            st.ready = true;
+            if first && at == start && st.ranges && st.len.is_some_and(|l| l > HEAD_BYTES as u64) {
+                st.tail_pending = true;
+                let base = st.len.unwrap_or(0).saturating_sub(TAIL_BYTES);
+                let last = st.len.unwrap_or(1) - 1;
+                let (agent, url, auth) = (agent.clone(), url.to_owned(), auth.map(str::to_owned));
+                prefetch_tail(shared.clone(), agent, url, auth, base, last);
+            }
+            shared.cv.notify_all();
+        }
+        let mut body = resp.into_body().into_reader();
+        loop {
+            let n = match body.read(&mut piece) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => return fail(format!("{url}: {e}")),
+            };
+            let mut bytes = &piece[..n];
+            if skip > 0 {
+                let k = (skip as usize).min(bytes.len());
+                skip -= k as u64;
+                bytes = &bytes[k..];
+                if bytes.is_empty() {
+                    continue;
+                }
+            }
+            let mut st = shared.lock();
+            if !current(&st) {
+                if window.is_some() {
+                    // Small: finish it so the connection is reused.
+                    st.draining += 1;
+                    drop(st);
+                    while matches!(body.read(&mut piece), Ok(n) if n > 0) {}
+                    drop(body);
+                    shared.lock().draining -= 1;
                     shared.cv.notify_all();
                 }
                 return;
             }
-            Ok(n) => n,
-            Err(e) => return fail(format!("{url}: {e}")),
-        };
-        let mut bytes = &piece[..n];
-        if skip > 0 {
-            let k = (skip as usize).min(bytes.len());
-            skip -= k as u64;
-            bytes = &bytes[k..];
-            if bytes.is_empty() {
-                continue;
+            // The head cache.
+            let end = st.end();
+            if (end as usize) < HEAD_BYTES && st.head.len() as u64 == end {
+                let take = (HEAD_BYTES - end as usize).min(bytes.len());
+                st.head.extend_from_slice(&bytes[..take]);
+            }
+            st.data.extend_from_slice(bytes);
+            at += bytes.len() as u64;
+            // Drop what is far behind the reader.
+            let behind = st.reader_pos.saturating_sub(st.base) as usize;
+            if behind > KEEP_BEHIND * 2 {
+                let k = behind - KEEP_BEHIND;
+                st.data.drain(..k);
+                st.base += k as u64;
+            }
+            shared.cv.notify_all();
+            // Flow control and priority.
+            loop {
+                let ahead = st.end().saturating_sub(st.reader_pos) as usize;
+                if ahead < URGENT_AHEAD {
+                    urgent.get_or_insert_with(AudioFetch::begin);
+                } else {
+                    urgent = None;
+                }
+                if !current(&st) {
+                    return;
+                }
+                if ahead > AHEAD_CAP {
+                    st = shared
+                        .cv
+                        .wait_timeout(st, Duration::from_millis(500))
+                        .map(|(g, _)| g)
+                        .unwrap_or_else(|e| e.into_inner().0);
+                    continue;
+                }
+                break;
+            }
+            drop(st);
+            // Well ahead: yield the link to a stream that is about to starve
+            // (the current item while this one is the next).
+            if urgent.is_none() && audio_fetching() {
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
-        let mut st = shared.lock();
-        if !current(&st) {
-            return;
-        }
-        // The head cache.
-        let end = st.end();
-        if (end as usize) < HEAD_BYTES && st.head.len() as u64 == end {
-            let take = (HEAD_BYTES - end as usize).min(bytes.len());
-            st.head.extend_from_slice(&bytes[..take]);
-        }
-        st.data.extend_from_slice(bytes);
-        // Drop what is far behind the reader.
-        let behind = st.reader_pos.saturating_sub(st.base) as usize;
-        if behind > KEEP_BEHIND * 2 {
-            let k = behind - KEEP_BEHIND;
-            st.data.drain(..k);
-            st.base += k as u64;
-        }
-        shared.cv.notify_all();
-        // Flow control and priority.
-        loop {
-            let ahead = st.end().saturating_sub(st.reader_pos) as usize;
-            if ahead < URGENT_AHEAD {
-                urgent.get_or_insert_with(AudioFetch::begin);
-            } else {
-                urgent = None;
-            }
-            if !current(&st) {
-                return;
-            }
-            if ahead > AHEAD_CAP {
+        // The body ended: the probe window (continue open-ended from its
+        // end) or the resource.
+        let more = window.is_some() && len.is_none_or(|l| at < l);
+        if more {
+            // Continue only once the decoder reads on (sequential playback),
+            // not after a probe it has already left (the next seek would
+            // cut the open-ended body and its connection).
+            let mut st = shared.lock();
+            loop {
+                if !current(&st) {
+                    return;
+                }
+                if st.reader_pos + PROBE_WINDOW / 2 >= at {
+                    break;
+                }
                 st = shared
                     .cv
-                    .wait_timeout(st, Duration::from_millis(500))
+                    .wait_timeout(st, Duration::from_millis(200))
                     .map(|(g, _)| g)
                     .unwrap_or_else(|e| e.into_inner().0);
-                continue;
             }
-            break;
+            drop(st);
+            window = None;
+            continue;
         }
-        drop(st);
-        // Well ahead: yield the link to a stream that is about to starve
-        // (the current item while this one is the next).
-        if urgent.is_none() && audio_fetching() {
-            std::thread::sleep(Duration::from_millis(20));
+        let mut st = shared.lock();
+        if current(&st) {
+            st.done = true;
+            shared.cv.notify_all();
         }
+        return;
     }
+}
+
+/// Fetches the tail on its own connection, alongside the download.
+fn prefetch_tail(
+    shared: std::sync::Arc<StreamShared>,
+    agent: ureq::Agent,
+    url: String,
+    auth: Option<String>,
+    first: u64,
+    last: u64,
+) {
+    let run = move || {
+        let got = fetch_range(&agent, &url, auth.as_deref(), first, last);
+        let mut st = shared.lock();
+        st.tail_pending = false;
+        if let Ok(t) = got {
+            st.tail_base = first;
+            st.tail = t;
+        }
+        shared.cv.notify_all();
+    };
+    let spawned = std::thread::Builder::new()
+        .name("tonearm-stream-tail".into())
+        .spawn(run);
+    if spawned.is_err() {
+        // The tail is fetched on demand instead.
+        tracing::debug!("cannot start the tail prefetch");
+    }
+}
+
+/// Bytes `first..=last` with one bounded request.
+fn fetch_range(
+    agent: &ureq::Agent,
+    url: &str,
+    auth: Option<&str>,
+    first: u64,
+    last: u64,
+) -> io::Result<Vec<u8>> {
+    tracing::debug!(first, last, "stream tail request");
+    let mut req = agent
+        .get(url)
+        .header("Range", format!("bytes={first}-{last}"));
+    if let Some(a) = auth {
+        req = req.header("Authorization", a);
+    }
+    let resp = req.call().map_err(io::Error::other)?;
+    if resp.status().as_u16() != 206 {
+        return Err(io::Error::other("range not honoured"));
+    }
+    resp.into_body().read_to_vec().map_err(io::Error::other)
 }
 
 impl Drop for StreamReader {
@@ -584,9 +738,21 @@ impl Read for StreamReader {
         }
         let deadline = Instant::now() + READ_TIMEOUT;
         let mut restarted = false;
+        let mut tail_tried = false;
+        let tail_deadline = Instant::now() + TAIL_WAIT;
         let mut st = self.shared.lock();
         loop {
             let pos = self.pos;
+            // The tail cache: tag and index reads at the end. Not a reading
+            // position: flow control keeps following the decoder.
+            let in_window = pos >= st.base && pos < st.end();
+            if !in_window && pos >= st.tail_base && pos < st.tail_base + st.tail.len() as u64 {
+                let off = (pos - st.tail_base) as usize;
+                let n = out.len().min(st.tail.len() - off);
+                out[..n].copy_from_slice(&st.tail[off..off + n]);
+                self.pos += n as u64;
+                return Ok(n);
+            }
             // The head cache serves the start of the resource.
             if (pos as usize) < st.head.len() && (pos < st.base || pos >= st.end()) {
                 let off = pos as usize;
@@ -613,6 +779,7 @@ impl Read for StreamReader {
             if pos >= st.base && downloading && pos - st.end() <= WAIT_GAP {
                 // Coming soon: wait for the download.
                 st.reader_pos = pos;
+                self.shared.cv.notify_all();
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "stream stalled"));
                 }
@@ -626,6 +793,43 @@ impl Read for StreamReader {
             }
             if st.done && pos >= st.end() && pos >= st.base {
                 return Ok(0); // the body ended early (unknown length)
+            }
+            // Near the end: the tail prefetch is on its way. Bounded: a
+            // server that answers one request at a time would hold it until
+            // the main body ends; then the download moves here instead.
+            if st.tail_pending
+                && !tail_tried
+                && st.len.is_some_and(|l| pos >= l.saturating_sub(TAIL_BYTES))
+            {
+                if Instant::now() >= tail_deadline {
+                    tail_tried = true;
+                    continue;
+                }
+                st = self
+                    .shared
+                    .cv
+                    .wait_timeout(st, Duration::from_millis(200))
+                    .map(|(g, _)| g)
+                    .unwrap_or_else(|e| e.into_inner().0);
+                continue;
+            }
+            // Near the end: fetch the tail on the side, keep the download.
+            if let Some(len) = st.len
+                && st.ranges
+                && !tail_tried
+                && pos >= len.saturating_sub(TAIL_BYTES)
+                && pos > st.end() + WAIT_GAP
+            {
+                tail_tried = true;
+                drop(st);
+                let base = len.saturating_sub(TAIL_BYTES);
+                let tail = self.fetch(base, len - 1);
+                st = self.shared.lock();
+                if let Ok(t) = tail {
+                    st.tail_base = base;
+                    st.tail = t;
+                }
+                continue;
             }
             // Outside the window (a seek), or the download failed where we
             // need data: a new request from here, once per read.

@@ -2,7 +2,7 @@
 //! with the app's stored credentials (never printed):
 //!
 //! ```text
-//! stream-check DATA_DIR [TRACKS_PER_CODEC] [--transcode opus|mp3 [KBPS]]
+//! stream-check DATA_DIR [TRACKS_PER_CODEC] [--transcode opus|mp3 [KBPS]] [--at MS]
 //! ```
 //!
 //! For a few tracks of each codec it measures the link (time to response
@@ -59,7 +59,12 @@ impl MediaOpener for Chunked {
 }
 
 /// Load → first frames handed to a real-time device (ms), or the error.
-fn first_audio(opener: Arc<dyn MediaOpener>, locator: &str, ext: Option<String>) -> String {
+fn first_audio(
+    opener: Arc<dyn MediaOpener>,
+    locator: &str,
+    ext: Option<String>,
+    at_ms: u64,
+) -> String {
     let (e, rx) = Engine::start(
         Box::new(NullOutput::new(48_000)),
         opener,
@@ -75,7 +80,7 @@ fn first_audio(opener: Arc<dyn MediaOpener>, locator: &str, ext: Option<String>)
             allow_crossfade: false,
             gain_mb: 0,
         },
-        0,
+        at_ms,
         true,
     );
     let out = loop {
@@ -127,6 +132,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let data = Path::new(args.first().ok_or("usage: stream-check DATA_DIR [N]")?);
     let per_codec: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(2);
+    // `--at MS`: start there (a resumed queue, a seek), not at 0.
+    let at_ms: u64 = args
+        .iter()
+        .position(|a| a == "--at")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let transcode = args
         .iter()
         .position(|a| a == "--transcode")
@@ -198,8 +210,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 t.format.bitrate_kbps.unwrap_or(0),
                 link(&loc)
             );
-            let new = first_audio(Arc::new(AppOpener::default()), &loc, ext.clone());
-            let old = first_audio(Arc::new(Chunked::default()), &loc, ext);
+            let new = first_audio(Arc::new(AppOpener::default()), &loc, ext.clone(), at_ms);
+            let old = first_audio(Arc::new(Chunked::default()), &loc, ext, at_ms);
             println!("              first audio: progressive {new}, chunked {old}");
         }
     }

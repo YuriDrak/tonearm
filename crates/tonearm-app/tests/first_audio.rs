@@ -67,7 +67,8 @@ fn lan_streams_start_within_targets() {
     let dir = tempfile::tempdir().unwrap();
     let (flac, wav) = fixtures(dir.path());
     let root = dir.path().to_owned();
-    let srv = HttpFake::start(move |_, path, _, _, _| {
+    // Concurrent, like Navidrome: the tail prefetch runs beside the body.
+    let srv = HttpFake::start_concurrent(move |_, path, _, _, _| {
         Reply::File(root.join(path.trim_start_matches('/')))
     });
     srv.set_rate(4 * 1024 * 1024);
