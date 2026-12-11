@@ -48,7 +48,12 @@ Devices then pair by address; they will not find the hub on their own.
 
 ### B. Binary with systemd (Raspberry Pi, Orange Pi, Debian, Ubuntu…)
 
-Build the static hub on any machine with Rust (1.93 or newer). No C toolchain is needed:
+Download the static binary for your machine from the
+[latest release](https://github.com/YuriDrak/tonearm/releases/latest):
+`tonearmd-<version>-aarch64-linux` for ARM64 boards, or `tonearmd-<version>-x86_64-linux` for
+x86-64. Check it against `SHA256SUMS`, then rename it to `tonearmd`.
+
+Or build it on any machine with Rust (1.93 or newer). No C toolchain is needed:
 
 ```bash
 # For an ARM64 board:
