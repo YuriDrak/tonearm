@@ -491,11 +491,18 @@ private fun DeviceRow(d: DeviceItem, actions: Actions, onPair: () -> Unit) {
                 }
             },
         )
-        Row(Modifier.padding(horizontal = Space.sm), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+        // Wraps on narrow screens: a device can have up to five actions.
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = Space.sm), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
             val controllable = d.paired && !d.isHub && d.id.isNotEmpty()
             if (controllable) {
                 TextButton(onClick = { actions.fetch("Couldn't connect", { controlDevice(d.id) }) { actions.say("Controlling $it") } }) { Text("Control") }
                 TextButton(onClick = { actions.fetch("Couldn't move playback", { playThere(d.id) }) { actions.say("Playing on $it") } }) { Text("Play there") }
+            }
+            if (controllable) {
+                TextButton(onClick = {
+                    actions.fetch("Couldn't share your servers", { shareServers(d.id) }) { actions.say("Shared your servers with $it") }
+                }) { Text("Share my servers") }
             }
             if (d.inHub && !d.isHub) {
                 TextButton(onClick = { actions.run("Couldn't remove ${d.name} from the hub") { removeFromHub(d.id) } }) { Text("Remove from hub") }

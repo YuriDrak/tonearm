@@ -604,6 +604,19 @@ impl Core {
         }
     }
 
+    /// Sends this device's Navidrome and Jellyfin servers (with their
+    /// credentials) to another of the owner's paired devices, so it can stream
+    /// from them itself (PROTOCOL.md §17). Returns that device's name.
+    pub fn share_servers(&self, device_id: String) -> Result<String, CoreError> {
+        let id = tonearm_remote::DeviceId::parse(&device_id)
+            .ok_or_else(|| failed("invalid device id"))?;
+        let r = self
+            .remote()
+            .ok_or_else(|| failed("remote control is off"))?;
+        let sources = self.app.shareable_sources().map_err(failed)?;
+        r.share_sources(&id, &sources).map_err(failed)
+    }
+
     /// Removes another device from the hub: it leaves every device's list and
     /// must pair with the hub again to come back.
     pub fn remove_from_hub(&self, id: String) -> Result<(), CoreError> {

@@ -915,6 +915,26 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
     on!(st, ui, on_appearance_changed, |w| {
         save_prefs(st, &w);
     });
+    on!(st, ui, on_share_servers, |w, id| {
+        let (Some(r), Some(id)) = (st.remote.clone(), DeviceId::parse(&id)) else {
+            return;
+        };
+        let core = st.core.clone();
+        w.set_status("Sharing your servers…".into());
+        background(
+            &ui,
+            move || {
+                let sources = core
+                    .shareable_sources()
+                    .map_err(|e| tonearm_app::remote::RemoteServiceError::Other(e.to_string()))?;
+                r.share_sources(&id, &sources)
+            },
+            |w, res| match res {
+                Ok(name) => w.set_status(format!("Shared your servers with {name}").into()),
+                Err(e) => w.set_status(format!("Cannot share: {e}").into()),
+            },
+        );
+    });
     on!(st, ui, on_remove_from_hub, |w, id| {
         let (Some(r), Some(id)) = (st.remote.clone(), DeviceId::parse(&id)) else {
             return;
@@ -1505,6 +1525,43 @@ fn watch_player(st: &Arc<State>, ui: &Ui) {
         .expect("spawn UI event thread");
 }
 
+/// Servers shared by other devices: say so, then reload the library once
+/// they have synced.
+fn watch_app(st: &Arc<State>, ui: &Ui) {
+    let mut rx = st.core.subscribe_events();
+    let (st, ui) = (st.clone(), ui.clone());
+    std::thread::spawn(move || {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            let ev = match rx.blocking_recv() {
+                Ok(ev) => ev,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            };
+            let (st, ui2) = (st.clone(), ui.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(w) = ui2.upgrade() else { return };
+                match ev {
+                    tonearm_app::AppEvent::SourceShared { name, from } => {
+                        w.set_status(format!("{from} shared the server “{name}”; syncing…").into());
+                        refresh_sources(&st, &w);
+                    }
+                    tonearm_app::AppEvent::SourceSynced { name, result } => {
+                        match result {
+                            Ok(summary) => w.set_status(format!("{name}: {summary}").into()),
+                            Err(e) => w.set_status(format!("{name}: {e}").into()),
+                        }
+                        refresh_sources(&st, &w);
+                        load_albums(&st, &ui2);
+                        load_artists(&st, &ui2);
+                        load_home(&st, &ui2);
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Refreshes the device list when the remote service reports changes.
 fn watch_remote(st: &Arc<State>, ui: &Ui, r: &RemoteService) {
     let mut rx = r.subscribe();
@@ -1572,6 +1629,7 @@ pub fn build(
     }
     if !INLINE.load(Ordering::SeqCst) {
         watch_player(&st, &ui);
+        watch_app(&st, &ui);
     }
     apply_player(&st, &w, true);
     if let Some(msg) = notice {

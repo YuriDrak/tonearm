@@ -333,6 +333,26 @@ impl RemoteService {
         let _ = self.shared.events.send(RemoteEvent::DevicesChanged);
     }
 
+    /// Sends this device's servers to another of the owner's devices
+    /// (PROTOCOL.md §17); returns that device's name. The session is end-to-end
+    /// encrypted and the device must be paired.
+    pub fn share_sources(&self, id: &DeviceId, sources: &[crate::SharedSource]) -> Result<String> {
+        if sources.is_empty() {
+            return Err(RemoteServiceError::Other(
+                "no Navidrome or Jellyfin server to share".into(),
+            ));
+        }
+        let c = self.control(id)?;
+        if !c.has("sources.share") {
+            return Err(RemoteServiceError::Other(format!(
+                "{} cannot receive servers (update it)",
+                c.name()
+            )));
+        }
+        c.request("sources.share", serde_json::json!({ "sources": sources }))?;
+        Ok(c.name())
+    }
+
     /// Removes another device from the hub: it disappears from every
     /// device's list and must pair with the hub again to come back.
     pub fn remove_from_hub(&self, id: &DeviceId) -> Result<(), RemoteServiceError> {
@@ -615,6 +635,7 @@ struct Outgoing {
 /// when callers are on different threads; pending seeks and volume changes
 /// collapse to the latest one, and a seek shows in the mirror at once.
 pub struct RemoteControl {
+    handle: tokio::runtime::Handle,
     session: Arc<Session>,
     mirror: Arc<Mutex<PlayerMirror>>,
     changes: broadcast::Sender<()>,
@@ -732,6 +753,7 @@ impl RemoteControl {
             })
         };
         Ok(RemoteControl {
+            handle: rt.handle().clone(),
             session,
             mirror,
             changes,
@@ -785,6 +807,16 @@ impl RemoteControl {
         );
         rx.recv()
             .unwrap_or_else(|_| Err(RemoteServiceError::Other("remote control closed".into())))
+    }
+
+    /// An app-level request (e.g. `sources.share`), waiting for the answer.
+    pub fn request(&self, t: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        Ok(self.handle.block_on(self.session.request(t, body))?)
+    }
+
+    /// Whether the other device accepts `capability` (e.g. `sources.share`).
+    pub fn has(&self, capability: &str) -> bool {
+        self.session.welcome().has(capability)
     }
 
     /// Queues `cmd` without waiting; `done` (if any) gets the answer on a

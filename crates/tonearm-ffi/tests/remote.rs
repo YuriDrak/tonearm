@@ -16,7 +16,8 @@ use tonearm_remote::trust::MemoryPeerStore;
 use tonearm_testkit::{Tags, track};
 
 fn wait(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(10);
+    // Generous: CI runs these beside CPU-heavy DSP tests.
+    let end = Instant::now() + Duration::from_secs(20);
     while !f() {
         assert!(Instant::now() < end, "timed out: {what}");
         std::thread::sleep(Duration::from_millis(20));

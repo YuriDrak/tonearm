@@ -17,7 +17,8 @@ use tonearm_remote::trust::MemoryPeerStore;
 use tonearm_testkit::{Tags, track};
 
 fn wait(what: &str, f: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(10);
+    // Generous: CI runs these beside CPU-heavy DSP tests.
+    let end = Instant::now() + Duration::from_secs(20);
     while !f() {
         assert!(Instant::now() < end, "timed out: {what}");
         std::thread::sleep(Duration::from_millis(20));
@@ -318,4 +319,115 @@ fn remote_seek_and_skip_leave_the_controllers_queue_alone() {
     rphone.shutdown();
     pc.shutdown();
     phone.shutdown();
+}
+
+/// Navidrome is set up on the phone only: the phone shares the server with
+/// the computer (end-to-end encrypted session), the computer syncs it and
+/// then plays Navidrome tracks handed over from the phone.
+#[test]
+fn a_phone_shares_its_navidrome_with_the_computer() {
+    use tonearm_app::AppEvent;
+    use tonearm_core::model::ProviderKind;
+    use tonearm_testkit::servers::{FakeSong, SubsonicFakeOptions, subsonic};
+
+    let dir = tempfile::tempdir().unwrap();
+    let songs: Vec<FakeSong> = (0..2)
+        .map(|i| {
+            let f = dir.path().join(format!("srv/{i}.flac"));
+            tonearm_testkit::write_audio(&f, &tonearm_testkit::Audio::secs(20.0)).unwrap();
+            FakeSong {
+                id: format!("id{i}"),
+                title: format!("Remote {i}"),
+                artist: "Server Band".into(),
+                album: "On Air".into(),
+                album_id: "al".into(),
+                track: i + 1,
+                duration_s: 20,
+                folder: "1".into(),
+                file: f,
+            }
+        })
+        .collect();
+    let server = subsonic(songs, "ann", "s3cret", SubsonicFakeOptions::default());
+    let (phone, rphone) = app(dir.path(), "Phone");
+    let (pc, rpc) = app(dir.path(), "Computer");
+    let cfg = serde_json::json!({"base_url": server.base_url, "username": "ann"});
+    let (sid, _) = phone
+        .add_source(ProviderKind::Subsonic, "Navidrome", cfg, Some("s3cret"))
+        .unwrap();
+    phone
+        .sync_source(sid, false, &Default::default(), &mut |_| {})
+        .unwrap();
+    assert!(
+        pc.sources().unwrap().is_empty(),
+        "the computer has no server"
+    );
+
+    let code = rpc.open_pairing();
+    let d = rphone
+        .pair(&format!("127.0.0.1:{}", rpc.port()), &code)
+        .unwrap();
+    let pc_id = d.id.unwrap();
+    let mut events = pc.subscribe_events();
+    let shared = phone.shareable_sources().unwrap();
+    assert_eq!(shared.len(), 1);
+    assert_eq!(rphone.share_sources(&pc_id, &shared).unwrap(), "Computer");
+
+    // The computer now has the server, its credential and its tracks.
+    let ev = events.blocking_recv().unwrap();
+    assert_eq!(
+        ev,
+        AppEvent::SourceShared {
+            name: "Navidrome".into(),
+            from: "Phone".into()
+        }
+    );
+    match events.blocking_recv().unwrap() {
+        AppEvent::SourceSynced { result: Ok(_), .. } => {}
+        other => panic!("sync: {other:?}"),
+    }
+    let sources = pc.sources().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].kind, ProviderKind::Subsonic);
+    let secrets = std::fs::read_to_string(dir.path().join("Computer/secrets.json")).unwrap();
+    assert!(secrets.contains("s3cret"));
+
+    // Sharing again updates, never duplicates.
+    rphone.share_sources(&pc_id, &shared).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(pc.sources().unwrap().len(), 1);
+
+    // Playback handed over from the phone plays on the computer, straight
+    // from the server.
+    let tracks = phone
+        .library()
+        .tracks(
+            &LibraryFilter::default(),
+            TrackSort::Title,
+            SortOrder::Asc,
+            Page::new(0, 10),
+        )
+        .unwrap();
+    phone.play_tracks(&tracks, 1).unwrap();
+    wait("phone playing", || {
+        phone.player().snapshot().playback == Playback::Playing
+    });
+    let ctl = rphone.control(&pc_id).unwrap();
+    rphone.play_there(&ctl).unwrap();
+    wait("computer plays Remote 1", || {
+        let s = pc.player().snapshot();
+        s.playback == Playback::Playing && title(&s).as_deref() == Some("Remote 1")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(pc.player().position_ms() > 200, "audio is flowing");
+    assert!(
+        !pc.player().queue_items()[1].meta.unavailable,
+        "resolved on the computer"
+    );
+
+    drop(ctl);
+    rphone.shutdown();
+    rpc.shutdown();
+    phone.shutdown();
+    pc.shutdown();
 }

@@ -109,7 +109,14 @@ pub struct Player {
     inner: Arc<Mutex<Inner>>,
     events: broadcast::Sender<BackendEvent>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Handles app-level requests from paired devices (`sources.share`).
+    extensions: Mutex<Option<ExtensionHandler>>,
 }
+
+/// An app-level request handler: (request type, body, sender's name) →
+/// response body or error text. Runs on a blocking thread.
+pub type ExtensionHandler =
+    Arc<dyn Fn(&str, serde_json::Value, &str) -> Result<serde_json::Value, String> + Send + Sync>;
 
 impl std::fmt::Debug for Player {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -173,7 +180,13 @@ impl Player {
             inner,
             events,
             thread: Mutex::new(Some(thread)),
+            extensions: Mutex::new(None),
         }))
+    }
+
+    /// Installs the handler for app-level requests from paired devices.
+    pub fn set_extension_handler(&self, h: ExtensionHandler) {
+        *self.extensions.lock().unwrap() = Some(h);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -272,7 +285,30 @@ impl Drop for Player {
 
 impl PlayerBackend for Player {
     fn capabilities(&self) -> Vec<String> {
-        ["queue.edit", "volume", "seek"].map(String::from).to_vec()
+        let mut caps: Vec<String> = ["queue.edit", "volume", "seek"].map(String::from).to_vec();
+        if self.extensions.lock().unwrap().is_some() {
+            caps.push("sources.share".into());
+        }
+        caps
+    }
+
+    fn extension(
+        &self,
+        caller: &tonearm_remote::backend::Caller,
+        t: &str,
+        body: serde_json::Value,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, ErrorBody>> + Send {
+        let handler = self.extensions.lock().unwrap().clone();
+        let (t, from) = (t.to_owned(), caller.peer.name.clone());
+        async move {
+            let Some(h) = handler else {
+                return Err(ErrorBody::unsupported(&t));
+            };
+            tokio::task::spawn_blocking(move || h(&t, body, &from))
+                .await
+                .map_err(|e| ErrorBody::new(ErrorCode::Internal, e.to_string()))?
+                .map_err(|e| ErrorBody::new(ErrorCode::BadRequest, &e))
+        }
     }
 
     fn state(&self) -> PlayerState {

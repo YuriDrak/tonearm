@@ -517,3 +517,23 @@ Limits: at most 8 open relays per target and 4 pending relay requests per contro
 
 - The hub learns who talks to whom and when, and the state that players choose to share via `hub.state`. It cannot read or alter relayed sessions.
 - A compromised hub can deny service (refuse relays, drop the registry) but cannot impersonate a device: identities are proven end to end.
+
+---
+
+## 17. Sharing servers between the owner's devices *(draft 2)*
+
+A device can give another of the owner's devices the settings of a media server it uses, so that device can stream from the server itself (for example: Navidrome is set up on the phone but not on the computer).
+
+`sources.share`, body `{"sources":[Shared…]}`, response `{"added":n}`, where
+
+```json
+{"kind":"subsonic"|"jellyfin","name":"Home","config":{…provider config…},"secret":"…"|null}
+```
+
+- **Requirements.** The receiver announces the capability `sources.share`. The sender needs the `control` grant. The request travels inside the end-to-end encrypted session (§5), relayed through the hub or not; the hub never sees it.
+- **Credentials.** `secret` is the credential the sender stores: the password for Subsonic, or the access token for Jellyfin. The receiver keeps it in its own secret store.
+- **Matching.** A server the receiver already has (the same `kind` and server key, §8.3) is updated, not duplicated.
+- **What the receiver does.** It syncs the new servers in the background. After that, queue items from those servers resolve on the receiver (§10 handoff) and stream directly from the server.
+- **Consent.** Sharing is always an explicit user action on the sender. The receiver shows that a server was added and by whom.
+- **Limits.** The receiver must reach the server at the URL in `config`. A server that only the sender can reach (VPN on the phone, localhost on the phone) will not work on the receiver. Revoking access means changing the password or token on the server: removing the source on the receiver deletes its copy only.
+

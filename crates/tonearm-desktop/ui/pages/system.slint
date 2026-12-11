@@ -167,6 +167,7 @@ export component DevicesPage inherits Rectangle {
     callback control-device(string);
     callback forget-device(string);
     callback remove-from-hub(string);
+    callback share-servers(string);
     callback move-to(string);
 
     ScrollView {
@@ -260,6 +261,7 @@ export component DevicesPage inherits Rectangle {
                         }
                         if d.controllable: PillButton { y: (parent.height - self.height) / 2; text: "Control"; kind: ButtonKind.tonal; clicked => { root.control-device(d.id); } }
                         if d.controllable: PillButton { y: (parent.height - self.height) / 2; text: "Play there"; kind: ButtonKind.text; clicked => { root.move-to(d.id); } }
+                        if d.controllable: PillButton { y: (parent.height - self.height) / 2; text: "Share my servers"; kind: ButtonKind.text; clicked => { root.share-servers(d.id); } }
                         if d.in-hub && !d.hub: PillButton { y: (parent.height - self.height) / 2; text: "Remove from hub"; kind: ButtonKind.text; clicked => { root.remove-from-hub(d.id); } }
                         if d.paired: PillButton { y: (parent.height - self.height) / 2; text: "Forget"; kind: ButtonKind.text; danger: true; clicked => { root.forget-device(d.id); } }
                     }

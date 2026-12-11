@@ -140,6 +140,8 @@ export component AppWindow inherits Window {
     callback control-local();
     callback forget-device(string);
     callback remove-from-hub(string);
+    // Sends this computer's Navidrome/Jellyfin servers to a paired device.
+    callback share-servers(string);
     callback move-to(string);
     callback play-here();
     callback appearance-changed();
@@ -374,6 +376,7 @@ export component AppWindow inherits Window {
                         control-device(id) => { root.control-device(id); }
                         forget-device(id) => { root.forget-device(id); }
                         remove-from-hub(id) => { root.remove-from-hub(id); }
+                        share-servers(id) => { root.share-servers(id); }
                         move-to(id) => { root.move-to(id); }
                     }
                     if root.page == 6: PlaylistsPage {

@@ -91,11 +91,15 @@ pub enum SourceAction {
 
 /// Request types with this prefix are passed to [`crate::backend::PlayerBackend::extension`].
 pub const EXTENSION_PREFIX: &str = "hub.";
+/// Namespaces handled by the backend: the hub (§16) and app requests
+/// between the owner's devices (§17).
+pub const EXTENSION_PREFIXES: &[&str] = &[EXTENSION_PREFIX, "sources."];
 
 /// Every request the server understands.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
-    /// A namespaced request handled by the backend (`hub.*`, PROTOCOL.md §16).
+    /// A namespaced request handled by the backend (`hub.*` PROTOCOL.md §16,
+    /// `sources.*` §17).
     Extension {
         t: String,
         body: Value,
@@ -392,7 +396,7 @@ impl Request {
                     restore: a.restore,
                 }
             }
-            ext if ext.starts_with(EXTENSION_PREFIX) => Request::Extension {
+            ext if EXTENSION_PREFIXES.iter().any(|p| ext.starts_with(p)) => Request::Extension {
                 t: ext.to_owned(),
                 body: b,
             },

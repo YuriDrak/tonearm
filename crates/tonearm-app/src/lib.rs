@@ -86,6 +86,131 @@ pub struct AppCore {
     secrets: Arc<sources::SecretStore>,
     art: art::Artwork,
     data_dir: PathBuf,
+    events: tokio::sync::broadcast::Sender<AppEvent>,
+}
+
+/// Things that happened outside a direct call, for the UI to show.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppEvent {
+    /// A paired device shared a server with this one (`sources.share`).
+    SourceShared { name: String, from: String },
+    /// A shared server finished its first sync (`Err`: why not).
+    SourceSynced {
+        name: String,
+        result: std::result::Result<String, String>,
+    },
+}
+
+/// A server's settings and credential, as sent to another of the owner's
+/// devices (PROTOCOL.md §17). Only Navidrome/Subsonic and Jellyfin.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SharedSource {
+    pub kind: tonearm_core::model::ProviderKind,
+    pub name: String,
+    pub config: serde_json::Value,
+    /// Password (Subsonic) or access token (Jellyfin).
+    pub secret: Option<String>,
+}
+
+/// Adds or updates a shared server (see [`AppCore::import_source`]).
+fn import_shared(
+    db: &Database,
+    secrets: &sources::SecretStore,
+    s: &SharedSource,
+) -> Result<ProviderId> {
+    if !matches!(s.kind, ProviderKind::Subsonic | ProviderKind::Jellyfin) {
+        return Err(AppError::Invalid(format!(
+            "{} servers cannot be shared",
+            s.kind.as_str()
+        )));
+    }
+    let candidate = tonearm_core::model::Provider {
+        id: ProviderId(0),
+        kind: s.kind,
+        name: s.name.clone(),
+        config: s.config.clone(),
+        secret_ref: None,
+        flags: ProviderFlags::default(),
+        created_at: 0,
+        display_order: 0,
+    };
+    let key = resolve::server_key(&candidate);
+    let existing = db
+        .providers()?
+        .into_iter()
+        .find(|p| p.kind == s.kind && resolve::server_key(p) == key);
+    let mut p = match existing {
+        Some(p) => p,
+        None => db.create_provider(&NewProvider {
+            kind: s.kind,
+            name: s.name.clone(),
+            config: s.config.clone(),
+            secret_ref: None,
+            flags: ProviderFlags::default(),
+        })?,
+    };
+    if let Some(secret) = &s.secret {
+        let k = p
+            .secret_ref
+            .clone()
+            .unwrap_or_else(|| format!("provider-{}", p.id.0));
+        secrets.set(&k, secret);
+        if p.secret_ref.is_none() {
+            p.secret_ref = Some(k);
+            db.update_provider(&p)?;
+        }
+    }
+    Ok(p.id)
+}
+
+/// Handles `sources.share` from a paired device: stores the server and
+/// syncs it in the background, reporting both as [`AppEvent`]s.
+fn share_handler(
+    db: Arc<Database>,
+    secrets: Arc<sources::SecretStore>,
+    events: tokio::sync::broadcast::Sender<AppEvent>,
+) -> player::ExtensionHandler {
+    Arc::new(move |t, body, from| {
+        if t != "sources.share" {
+            return Err(format!("unsupported request {t}"));
+        }
+        #[derive(serde::Deserialize)]
+        struct B {
+            sources: Vec<SharedSource>,
+        }
+        let b: B = serde_json::from_value(body).map_err(|e| e.to_string())?;
+        let mut added = Vec::new();
+        for s in &b.sources {
+            let id = import_shared(&db, &secrets, s).map_err(|e| e.to_string())?;
+            added.push(id);
+            let _ = events.send(AppEvent::SourceShared {
+                name: s.name.clone(),
+                from: from.to_owned(),
+            });
+        }
+        tracing::info!(count = added.len(), %from, "servers shared with this device");
+        let (db, secrets, events) = (db.clone(), secrets.clone(), events.clone());
+        let ids = added.clone();
+        std::thread::spawn(move || {
+            for id in ids {
+                let Ok(p) = db.get_provider(id) else { continue };
+                let secret = p.secret_ref.as_deref().and_then(|k| secrets.get(k));
+                let r = sources::sync(
+                    &db,
+                    &p,
+                    secret.as_deref(),
+                    false,
+                    &Default::default(),
+                    &mut |_| {},
+                );
+                let _ = events.send(AppEvent::SourceSynced {
+                    name: p.name.clone(),
+                    result: r.map(|rep| rep.summary()).map_err(|e| e.to_string()),
+                });
+            }
+        });
+        Ok(serde_json::json!({ "added": added.len() }))
+    })
 }
 
 impl AppCore {
@@ -129,13 +254,55 @@ impl AppCore {
         let opener = Arc::new(sources::AppOpener::default());
         let player = Player::start(output, db.clone(), resolver, opener, cfg.player)?;
         let art = art::Artwork::new(db.clone(), secrets.clone(), &cfg.data_dir);
+        let events = tokio::sync::broadcast::channel(32).0;
+        player.set_extension_handler(share_handler(db.clone(), secrets.clone(), events.clone()));
         Ok(AppCore {
             db,
             player,
             secrets,
             art,
             data_dir: cfg.data_dir,
+            events,
         })
+    }
+
+    /// Events for the UI (servers shared by other devices, their sync).
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<AppEvent> {
+        self.events.subscribe()
+    }
+
+    /// A Navidrome or Jellyfin source with its credential, to send to
+    /// another of the owner's paired devices.
+    pub fn export_source(&self, id: ProviderId) -> Result<SharedSource> {
+        let p = self.db.get_provider(id)?;
+        if !matches!(p.kind, ProviderKind::Subsonic | ProviderKind::Jellyfin) {
+            return Err(AppError::Invalid(format!(
+                "{} servers cannot be shared",
+                p.kind.as_str()
+            )));
+        }
+        Ok(SharedSource {
+            kind: p.kind,
+            name: p.name,
+            config: p.config,
+            secret: p.secret_ref.as_deref().and_then(|k| self.secrets.get(k)),
+        })
+    }
+
+    /// Navidrome and Jellyfin servers configured here.
+    pub fn shareable_sources(&self) -> Result<Vec<SharedSource>> {
+        self.db
+            .providers()?
+            .into_iter()
+            .filter(|p| matches!(p.kind, ProviderKind::Subsonic | ProviderKind::Jellyfin))
+            .map(|p| self.export_source(p.id))
+            .collect()
+    }
+
+    /// Adds a server shared by another device (or updates the credential of
+    /// the same server already here). Returns its id; sync it afterwards.
+    pub fn import_source(&self, s: &SharedSource) -> Result<ProviderId> {
+        import_shared(&self.db, &self.secrets, s)
     }
 
     pub fn library(&self) -> &Arc<Database> {
