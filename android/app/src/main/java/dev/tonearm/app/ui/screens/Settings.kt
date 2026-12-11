@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -203,6 +204,7 @@ fun ServersRoute(actions: Actions, onBack: () -> Unit, onChanged: () -> Unit) {
     var rationale by remember { mutableStateOf(false) }
     var denied by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<SourceItem?>(null) }
+    var quality by remember { mutableStateOf<SourceItem?>(null) }
     val scope = rememberCoroutineScope()
 
     fun sync() {
@@ -256,7 +258,10 @@ fun ServersRoute(actions: Actions, onBack: () -> Unit, onChanged: () -> Unit) {
                     s.value.forEach { src ->
                         ListRow(
                             src.name,
-                            "${kindLabel(src.kind)} · ${dev.tonearm.app.ui.components.count(src.trackCount.toLong(), "track")} · ${src.lastSync.ifEmpty { "never synced" }}",
+                            "${kindLabel(src.kind)} · ${dev.tonearm.app.ui.components.count(src.trackCount.toLong(), "track")} · " +
+                                "${qualityLabel(src.streamKbps)} · ${src.lastSync.ifEmpty { "never synced" }}",
+                            onClick = { quality = src },
+                            supportingLines = 2,
                             leading = { Icon(TIcons.Server, null) },
                             trailing = {
                                 IconButton(onClick = { removing = src }) { Icon(TIcons.Delete, contentDescription = "Remove ${src.name}") }
@@ -314,6 +319,38 @@ fun ServersRoute(actions: Actions, onBack: () -> Unit, onChanged: () -> Unit) {
             },
             confirmButton = { TextButton(onClick = { rationale = false; ask.launch(PhoneMusic.permissions) }) { Text("Continue") } },
             dismissButton = { TextButton(onClick = { rationale = false }) { Text("Not now") } },
+        )
+    }
+    quality?.let { src ->
+        AlertDialog(
+            onDismissRequest = { quality = null },
+            title = { Text("Stream quality") },
+            text = {
+                Column {
+                    Text(
+                        "On a slow connection the server can convert music to MP3 as it plays: " +
+                            "it starts much sooner and uses less data, at lower fidelity. " +
+                            "Applies from the next song.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(Space.md))
+                    listOf(0u, 320u, 192u, 128u).forEach { kbps ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                quality = null
+                                actions.run("Couldn't change the quality") { setSourceQuality(src.id, kbps) }
+                                scope.launch { delay(200); reload++ }
+                            }.heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.RadioButton(selected = src.streamKbps == kbps, onClick = null)
+                            Spacer(Modifier.width(Space.md))
+                            Text(qualityLabel(kbps), style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { quality = null }) { Text("Close") } },
         )
     }
     removing?.let { src ->
@@ -540,3 +577,5 @@ private fun PairDialog(address: String, onDismiss: () -> Unit, onPair: (String, 
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+private fun qualityLabel(kbps: UInt) = if (kbps == 0u) "Original quality" else "MP3 $kbps kbps"

@@ -50,8 +50,22 @@ class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(loop
     /** Audio focus and becoming-noisy; set by the service. */
     var focus: AudioFocus? = null
 
+    private var lastLogged: String? = null
+
     private fun changed() {
-        val playing = runCatching { core.localNowPlaying().playing }.getOrDefault(false)
+        val np = runCatching { core.localNowPlaying() }.getOrNull()
+        val playing = np?.playing ?: false
+        val desc = when {
+            np == null -> "unavailable"
+            !np.hasItem -> "idle"
+            np.buffering -> "buffering"
+            playing -> "playing"
+            else -> "paused"
+        }
+        if (desc != lastLogged) {
+            PbLog.i("core", "now $desc at ${np?.positionMs ?: 0} ms")
+            lastLogged = desc
+        }
         focus?.update(playing)
         invalidateState()
     }
@@ -125,7 +139,10 @@ class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(loop
     }
 
     private fun run(c: Command): ListenableFuture<*> {
-        runCatching { core.localCommand(c) }
+        // From the media session: notification, lock screen, headset,
+        // Bluetooth, Android Auto, other apps' controllers.
+        PbLog.i("session", PbLog.describe(c))
+        runCatching { core.localCommand(c) }.onFailure { PbLog.i("session", "${PbLog.describe(c)} failed: ${it.message}") }
         return Futures.immediateVoidFuture()
     }
 

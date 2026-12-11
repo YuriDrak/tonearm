@@ -2,6 +2,7 @@
 
 package dev.tonearm.app.ui
 
+import dev.tonearm.app.PbLog
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -160,7 +161,10 @@ private fun Shell(app: TonearmApp) {
     }
     val pcb = remember(nav) {
         PlayerCallbacks(
-            send = { c -> actions.run("The player didn't respond") { command(c) } },
+            send = { c ->
+                PbLog.i("ui", "send ${PbLog.describe(c)}")
+                actions.run("The player didn't respond") { command(c) }
+            },
             open = { npOpen = true },
             close = { npOpen = false },
             openSound = { npOpen = false; nav.open(Tab.Settings, Route.Sound) },

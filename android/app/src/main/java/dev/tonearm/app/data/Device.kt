@@ -1,5 +1,6 @@
 package dev.tonearm.app.data
 
+import dev.tonearm.app.PbLog
 import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -153,6 +154,7 @@ class SleepTimer(private val core: Core, private val scope: CoroutineScope) {
                     Mode.Off -> false
                 }
                 if (due) {
+                    PbLog.i("sleep-timer", "pause")
                     runCatching { core.command(Command.Pause) }
                     _mode.value = Mode.Off
                     return@launch

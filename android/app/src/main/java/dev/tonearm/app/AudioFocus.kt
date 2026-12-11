@@ -30,8 +30,12 @@ class AudioFocus(private val context: Context, private val core: Core, private v
     private var resumeOnGain = false
     private var duckedFrom: Double? = null
     private var noisyRegistered = false
+    /** The next "not playing" update is our own pause (focus loss), not the user's. */
+    private var pausingForFocus = false
+    private var wasPlaying = false
 
     private val listener = AudioManager.OnAudioFocusChangeListener { change ->
+        PbLog.i("focus", "change ${focusName(change)} (held=$held resumeOnGain=$resumeOnGain)")
         when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 duckedFrom?.let { send(Command.SetVolume(it)) }
@@ -46,7 +50,10 @@ class AudioFocus(private val context: Context, private val core: Core, private v
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 resumeOnGain = isPlaying()
-                send(Command.Pause)
+                if (resumeOnGain) {
+                    pausingForFocus = true
+                    send(Command.Pause)
+                }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 val v = runCatching { core.localNowPlaying().volume }.getOrDefault(1.0)
@@ -70,6 +77,7 @@ class AudioFocus(private val context: Context, private val core: Core, private v
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(c: Context, intent: Intent) {
             if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                PbLog.i("noisy", "audio becoming noisy: pause")
                 resumeOnGain = false
                 send(Command.Pause)
             }
@@ -79,16 +87,23 @@ class AudioFocus(private val context: Context, private val core: Core, private v
     private fun isPlaying() = runCatching { core.localNowPlaying().playing }.getOrDefault(false)
 
     private fun send(c: Command) {
+        PbLog.i("focus", "send ${PbLog.describe(c)}")
         runCatching { core.localCommand(c) }.onFailure { Log.w("tonearm", "audio focus: $c failed", it) }
     }
 
     /** Follows this phone's own player: takes focus when its playback starts. */
     fun update(playing: Boolean) {
+        val stopped = wasPlaying && !playing
+        wasPlaying = playing
         if (playing) {
+            pausingForFocus = false
             if (!held) {
-                held = am.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                val r = am.requestAudioFocus(request)
+                held = r == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                PbLog.i("focus", "request -> ${if (held) "granted" else "refused ($r)"}")
                 if (!held) {
-                    Log.i("tonearm", "audio focus refused; pausing")
+                    // A call is active, or (Android 15+) the app is neither in
+                    // front nor a foreground service.
                     send(Command.Pause)
                     return
                 }
@@ -103,6 +118,12 @@ class AudioFocus(private val context: Context, private val core: Core, private v
                 noisyRegistered = true
             }
         } else {
+            // A pause that was not ours (the user's, the sleep timer's) ends
+            // the wait for focus: do not start again when it comes back.
+            if (stopped) {
+                if (!pausingForFocus) resumeOnGain = false
+                pausingForFocus = false
+            }
             if (noisyRegistered) {
                 runCatching { context.unregisterReceiver(noisy) }
                 noisyRegistered = false
@@ -111,6 +132,7 @@ class AudioFocus(private val context: Context, private val core: Core, private v
             if (held && !resumeOnGain) {
                 am.abandonAudioFocusRequest(request)
                 held = false
+                PbLog.i("focus", "abandoned")
             }
         }
     }
@@ -120,4 +142,12 @@ class AudioFocus(private val context: Context, private val core: Core, private v
         if (held) am.abandonAudioFocusRequest(request)
         held = false
     }
+}
+
+private fun focusName(change: Int) = when (change) {
+    AudioManager.AUDIOFOCUS_GAIN -> "GAIN"
+    AudioManager.AUDIOFOCUS_LOSS -> "LOSS"
+    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> "LOSS_TRANSIENT"
+    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> "LOSS_TRANSIENT_CAN_DUCK"
+    else -> change.toString()
 }

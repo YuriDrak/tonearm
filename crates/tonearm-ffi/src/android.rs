@@ -5,7 +5,7 @@
 #![allow(unsafe_code)]
 
 use jni_sys::{JNI_OK, JNIEnv, JavaVM, jclass, jobject};
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::sync::Once;
 
 static INIT: Once = Once::new();
@@ -44,11 +44,36 @@ pub unsafe extern "system" fn Java_dev_tonearm_app_NativeBridge_initContext(
 pub fn init_logging() {
     static LOG: Once = Once::new();
     LOG.call_once(|| {
+        // `adb shell setprop debug.tonearm.verbose 1`, then restart the app:
+        // debug lines too (stream requests, seeks, buffering).
+        let level = if property("debug.tonearm.verbose").is_some_and(|v| v == "1") {
+            log::LevelFilter::Debug
+        } else {
+            log::LevelFilter::Info
+        };
         android_logger::init_once(
             android_logger::Config::default()
-                .with_max_level(log::LevelFilter::Info)
+                .with_max_level(level)
                 .with_tag("tonearm"),
         );
         // tracing's `log` feature forwards the core's events to this logger.
     });
+}
+
+/// An Android system property (`getprop`), if set.
+fn property(name: &str) -> Option<String> {
+    unsafe extern "C" {
+        fn __system_property_get(name: *const c_char, value: *mut c_char) -> i32;
+    }
+    let name = std::ffi::CString::new(name).ok()?;
+    // PROP_VALUE_MAX is 92.
+    let mut buf = [0 as c_char; 92];
+    // SAFETY: `name` is NUL-terminated and `buf` holds PROP_VALUE_MAX bytes.
+    let n = unsafe { __system_property_get(name.as_ptr(), buf.as_mut_ptr()) };
+    if n <= 0 {
+        return None;
+    }
+    // SAFETY: the call wrote a NUL-terminated value into `buf`.
+    let v = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+    Some(v.to_string_lossy().into_owned())
 }
