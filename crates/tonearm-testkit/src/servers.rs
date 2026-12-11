@@ -30,6 +30,29 @@ pub struct HttpFake {
     thread: Option<JoinHandle<()>>,
     /// Request paths (with query) in arrival order.
     pub requests: Arc<Mutex<Vec<String>>>,
+    /// Bytes per second for file and byte bodies (0 = unlimited). The server
+    /// answers one request at a time, like a saturated home link.
+    rate: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// A body that trickles out at a fixed rate.
+struct Throttled {
+    data: std::io::Cursor<Vec<u8>>,
+    rate: u64,
+}
+
+impl Read for Throttled {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let piece = (self.rate / 50).max(1) as usize;
+        let take = out.len().min(piece);
+        let n = self.data.read(&mut out[..take])?;
+        if n > 0 {
+            std::thread::sleep(std::time::Duration::from_secs_f64(
+                n as f64 / self.rate as f64,
+            ));
+        }
+        Ok(n)
+    }
 }
 
 impl std::fmt::Debug for HttpFake {
@@ -73,7 +96,8 @@ impl HttpFake {
             server.server_addr().to_ip().expect("ip address")
         );
         let requests: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (srv, log) = (server.clone(), requests.clone());
+        let rate: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+        let (srv, log, rate2) = (server.clone(), requests.clone(), rate.clone());
         let thread = std::thread::spawn(move || {
             for mut req in srv.incoming_requests() {
                 let url = req.url().to_owned();
@@ -95,7 +119,8 @@ impl HttpFake {
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
                 let reply = handler(req.method().as_str(), path, &q, &headers, &body);
-                let _ = respond(req, reply, headers.get("range").map(String::as_str));
+                let bps = rate2.load(std::sync::atomic::Ordering::Relaxed);
+                let _ = respond(req, reply, headers.get("range").map(String::as_str), bps);
             }
         });
         HttpFake {
@@ -103,7 +128,14 @@ impl HttpFake {
             server,
             thread: Some(thread),
             requests,
+            rate,
         }
+    }
+
+    /// Limits file and byte bodies to `bytes_per_sec` (0 = unlimited).
+    pub fn set_rate(&self, bytes_per_sec: u64) {
+        self.rate
+            .store(bytes_per_sec, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn request_count(&self, needle: &str) -> usize {
@@ -120,7 +152,25 @@ fn header(k: &str, v: &str) -> tiny_http::Header {
     tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).expect("valid header")
 }
 
-fn respond(req: tiny_http::Request, reply: Reply, range: Option<&str>) -> std::io::Result<()> {
+fn data_response(data: Vec<u8>, rate: u64) -> tiny_http::Response<Box<dyn Read + Send>> {
+    let len = data.len();
+    let body: Box<dyn Read + Send> = if rate == 0 {
+        Box::new(std::io::Cursor::new(data))
+    } else {
+        Box::new(Throttled {
+            data: std::io::Cursor::new(data),
+            rate,
+        })
+    };
+    tiny_http::Response::new(200.into(), Vec::new(), body, Some(len), None)
+}
+
+fn respond(
+    req: tiny_http::Request,
+    reply: Reply,
+    range: Option<&str>,
+    rate: u64,
+) -> std::io::Result<()> {
     match reply {
         Reply::Json(code, v) => req.respond(
             tiny_http::Response::from_string(v.to_string())
@@ -128,7 +178,7 @@ fn respond(req: tiny_http::Request, reply: Reply, range: Option<&str>) -> std::i
                 .with_header(header("Content-Type", "application/json")),
         ),
         Reply::Bytes(b, ct) => {
-            req.respond(tiny_http::Response::from_data(b).with_header(header("Content-Type", ct)))
+            req.respond(data_response(b, rate).with_header(header("Content-Type", ct)))
         }
         Reply::Text(code, t, ct) => req.respond(
             tiny_http::Response::from_string(t)
@@ -161,7 +211,7 @@ fn respond(req: tiny_http::Request, reply: Reply, range: Option<&str>) -> std::i
                     let mut buf = vec![0; (b - a + 1) as usize];
                     f.read_exact(&mut buf)?;
                     req.respond(
-                        tiny_http::Response::from_data(buf)
+                        data_response(buf, rate)
                             .with_status_code(206)
                             .with_header(header("Content-Type", ct))
                             .with_header(header("Accept-Ranges", "bytes"))
@@ -172,7 +222,7 @@ fn respond(req: tiny_http::Request, reply: Reply, range: Option<&str>) -> std::i
                     let mut buf = Vec::new();
                     f.read_to_end(&mut buf)?;
                     req.respond(
-                        tiny_http::Response::from_data(buf)
+                        data_response(buf, rate)
                             .with_header(header("Content-Type", ct))
                             .with_header(header("Accept-Ranges", "bytes")),
                     )

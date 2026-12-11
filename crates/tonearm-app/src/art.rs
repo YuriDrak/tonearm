@@ -276,6 +276,8 @@ impl Artwork {
     }
 
     fn download(&self, url: &str) -> Option<Vec<u8>> {
+        // Covers wait for playback on a shared link (http::background_slot).
+        let _slot = tonearm_sources::http::background_slot(std::time::Duration::from_secs(5));
         let r = self.client.reader(url).ok()?;
         if r.content_type().is_some_and(|t| !t.starts_with("image/")) {
             return None;

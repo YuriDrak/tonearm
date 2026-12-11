@@ -44,6 +44,14 @@ object ArtCache {
 }
 
 /**
+ * Cover loads run on at most four threads: a grid of hundreds of albums
+ * must not open hundreds of downloads against a home server while music is
+ * streaming from it (the core also gives playback priority on the network).
+ */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val ArtLoads = Dispatchers.IO.limitedParallelism(4)
+
+/**
  * A cover bitmap for `key`, fetched and decoded off the main thread; null
  * while loading or when there is none. `fetch` returns the file path.
  */
@@ -53,7 +61,7 @@ fun rememberArt(key: Any?, px: Int, fetch: suspend () -> String?): Bitmap? {
         value = if (key == null) {
             null
         } else {
-            withContext(Dispatchers.IO) { ArtCache.load(runCatching { fetch() }.getOrNull(), px) }
+            withContext(ArtLoads) { ArtCache.load(runCatching { fetch() }.getOrNull(), px) }
         }
     }
     return bitmap

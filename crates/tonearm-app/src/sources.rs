@@ -469,7 +469,7 @@ impl MediaOpener for AppOpener {
             return Ok(Box::new(SmbMedia(Mutex::new(r))));
         }
         if locator.starts_with("http://") || locator.starts_with("https://") {
-            let r = self.client.reader(locator).map_err(std::io::Error::other)?;
+            let r = self.client.stream(locator).map_err(std::io::Error::other)?;
             Ok(Box::new(HttpMedia(Mutex::new(r))))
         } else {
             Ok(Box::new(std::fs::File::open(Path::new(locator))?))

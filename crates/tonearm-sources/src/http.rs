@@ -8,7 +8,79 @@
 use data_encoding::BASE64;
 use serde::de::DeserializeOwned;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+// ---- playback priority ------------------------------------------------------
+//
+// Audio streams and background downloads (covers, metadata) often share one
+// slow link to a home server. Playback wins: while an audio chunk is being
+// fetched, background requests wait (bounded), and at most
+// `BACKGROUND_SLOTS` background downloads run at once. Without this, the
+// first launch (no cover cache, full sync) starves the audio stream.
+
+/// Audio chunk requests in flight.
+static AUDIO_FETCHES: AtomicUsize = AtomicUsize::new(0);
+/// Background downloads allowed at the same time.
+pub const BACKGROUND_SLOTS: usize = 2;
+static BACKGROUND: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+struct AudioFetch;
+
+impl AudioFetch {
+    fn begin() -> Self {
+        AUDIO_FETCHES.fetch_add(1, Ordering::SeqCst);
+        AudioFetch
+    }
+}
+
+impl Drop for AudioFetch {
+    fn drop(&mut self) {
+        AUDIO_FETCHES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether an audio chunk is being downloaded right now.
+pub fn audio_fetching() -> bool {
+    AUDIO_FETCHES.load(Ordering::SeqCst) > 0
+}
+
+/// A background download slot; released on drop.
+#[derive(Debug)]
+pub struct BackgroundSlot(());
+
+impl Drop for BackgroundSlot {
+    fn drop(&mut self) {
+        let (lock, cv) = &BACKGROUND;
+        if let Ok(mut n) = lock.lock() {
+            *n = n.saturating_sub(1);
+        }
+        cv.notify_one();
+    }
+}
+
+/// Waits for a background download slot, then while audio is being fetched
+/// (each wait bounded by `max_wait`, so background work is delayed, never
+/// stopped).
+pub fn background_slot(max_wait: Duration) -> BackgroundSlot {
+    let (lock, cv) = &BACKGROUND;
+    let mut n = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let deadline = Instant::now() + max_wait;
+    while *n >= BACKGROUND_SLOTS && Instant::now() < deadline {
+        n = cv
+            .wait_timeout(n, deadline.saturating_duration_since(Instant::now()))
+            .map(|(g, _)| g)
+            .unwrap_or_else(|e| e.into_inner().0);
+    }
+    *n += 1;
+    drop(n);
+    let deadline = Instant::now() + max_wait;
+    while audio_fetching() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    BackgroundSlot(())
+}
 
 /// Identifies us to servers (some log it, Jellyfin shows it).
 pub const USER_AGENT: &str = concat!("Tonearm/", env!("CARGO_PKG_VERSION"));
@@ -168,10 +240,21 @@ impl Client {
     }
 
     /// Opens a seekable reader over `url` (range requests).
+    /// A seekable reader for background work (tags, covers): no read-ahead,
+    /// no priority.
     pub fn reader(&self, url: &str) -> Result<RangeReader, HttpError> {
-        RangeReader::open(self.agent.clone(), url)
+        RangeReader::open(self.agent.clone(), url, false)
+    }
+
+    /// A reader for playback: fetches the next chunk while the current one is
+    /// decoded, and has priority over background downloads.
+    pub fn stream(&self, url: &str) -> Result<RangeReader, HttpError> {
+        RangeReader::open(self.agent.clone(), url, true)
     }
 }
+
+/// A chunk being fetched on a background thread.
+type Prefetch = std::thread::JoinHandle<Result<Vec<u8>, String>>;
 
 /// Bytes fetched per range request.
 const CHUNK: u64 = 256 * 1024;
@@ -189,6 +272,10 @@ pub struct RangeReader {
     /// Sequential fallback for servers without range support (transcoded streams).
     stream: Option<ureq::BodyReader<'static>>,
     content_type: Option<String>,
+    /// Playback reader: read-ahead and priority (see `Client::stream`).
+    playback: bool,
+    /// The next chunk being fetched in the background: (start, result).
+    ahead: Option<(u64, Prefetch)>,
 }
 
 impl std::fmt::Debug for RangeReader {
@@ -206,7 +293,7 @@ fn io_err(e: impl std::fmt::Display) -> io::Error {
 }
 
 impl RangeReader {
-    fn open(agent: ureq::Agent, url: &str) -> Result<Self, HttpError> {
+    fn open(agent: ureq::Agent, url: &str, playback: bool) -> Result<Self, HttpError> {
         let (url, auth) = split_userinfo(url)?;
         let mut r = RangeReader {
             agent,
@@ -218,9 +305,55 @@ impl RangeReader {
             buf_start: 0,
             stream: None,
             content_type: None,
+            playback,
+            ahead: None,
         };
-        r.fetch_first()?;
+        {
+            let _f = playback.then(AudioFetch::begin);
+            r.fetch_first()?;
+        }
+        r.read_ahead();
         Ok(r)
+    }
+
+    /// End (inclusive) of the chunk starting at `start`, or `None` past the end.
+    fn chunk_end(&self, start: u64) -> Option<u64> {
+        match self.len {
+            Some(l) if start >= l => None,
+            Some(l) => Some((start + CHUNK).min(l) - 1),
+            None => Some(start + CHUNK - 1),
+        }
+    }
+
+    /// Starts fetching the chunk after the buffer (playback readers only).
+    fn read_ahead(&mut self) {
+        if !self.playback || self.stream.is_some() || self.ahead.is_some() {
+            return;
+        }
+        let start = self.buf_start + self.buf.len() as u64;
+        let Some(end) = self.chunk_end(start) else {
+            return;
+        };
+        let (agent, url, auth) = (self.agent.clone(), self.url.clone(), self.auth.clone());
+        let handle = std::thread::Builder::new()
+            .name("tonearm-readahead".into())
+            .spawn(move || {
+                let _f = AudioFetch::begin();
+                let mut req = agent
+                    .get(&url)
+                    .header("Range", format!("bytes={start}-{end}"));
+                if let Some(a) = &auth {
+                    req = req.header("Authorization", a);
+                }
+                let mut resp = req.call().map_err(|e| e.to_string())?;
+                if resp.status().as_u16() != 206 {
+                    return Err("server stopped honouring range requests".into());
+                }
+                resp.body_mut().read_to_vec().map_err(|e| e.to_string())
+            });
+        if let Ok(h) = handle {
+            self.ahead = Some((start, h));
+        }
     }
 
     fn get(
@@ -279,17 +412,35 @@ impl RangeReader {
     }
 
     fn fill(&mut self) -> io::Result<()> {
-        let end = match self.len {
-            Some(l) if self.pos >= l => return Ok(()),
-            Some(l) => (self.pos + CHUNK).min(l) - 1,
-            None => self.pos + CHUNK - 1,
-        };
-        let mut resp = self.get(Some((self.pos, end))).map_err(io_err)?;
-        if resp.status().as_u16() != 206 {
-            return Err(io_err("server stopped honouring range requests"));
+        // The chunk fetched ahead, if the read continues where it starts (a
+        // seek elsewhere drops it: the thread finishes and is discarded).
+        if let Some((start, h)) = self.ahead.take()
+            && start == self.pos
+        {
+            let _f = AudioFetch::begin();
+            if let Ok(Ok(buf)) = h.join()
+                && !buf.is_empty()
+            {
+                self.buf = buf;
+                self.buf_start = start;
+                self.read_ahead();
+                return Ok(());
+            }
+            // Failed: fetch it again in the foreground below.
         }
-        self.buf = resp.body_mut().read_to_vec().map_err(io_err)?;
-        self.buf_start = self.pos;
+        let Some(end) = self.chunk_end(self.pos) else {
+            return Ok(());
+        };
+        {
+            let _f = self.playback.then(AudioFetch::begin);
+            let mut resp = self.get(Some((self.pos, end))).map_err(io_err)?;
+            if resp.status().as_u16() != 206 {
+                return Err(io_err("server stopped honouring range requests"));
+            }
+            self.buf = resp.body_mut().read_to_vec().map_err(io_err)?;
+            self.buf_start = self.pos;
+        }
+        self.read_ahead();
         Ok(())
     }
 }

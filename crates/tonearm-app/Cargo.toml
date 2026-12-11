@@ -30,6 +30,7 @@ tracing = "0.1"
 [dev-dependencies]
 tonearm-testkit = { path = "../tonearm-testkit" }
 tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1.54", features = ["sync", "rt", "macros", "time"] }
 
 [lints]
