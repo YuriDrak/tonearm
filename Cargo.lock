@@ -7494,6 +7494,7 @@ dependencies = [
  "tonearm-sources",
  "tonearm-testkit",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
