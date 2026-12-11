@@ -20,6 +20,18 @@ pub struct UpsertOutcome {
     pub inserted: bool,
 }
 
+/// What is known about a recording from another device (see
+/// [`Database::find_equivalent`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Equivalent<'a> {
+    pub mbid: Option<&'a str>,
+    pub isrc: Option<&'a str>,
+    pub title: &'a str,
+    pub artist: Option<&'a str>,
+    pub album: Option<&'a str>,
+    pub duration_ms: Option<u64>,
+}
+
 /// Per-provider sync bookkeeping (A01 §5.2).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SyncState {
@@ -292,6 +304,50 @@ impl Database {
                 map_track,
             )
             .optional()?)
+        })
+    }
+
+    /// The same recording in another provider, for queue items whose own
+    /// source is not configured here: by MusicBrainz recording ID, then ISRC,
+    /// then title + artist with a duration within 3 s (album breaks ties).
+    pub fn find_equivalent(&self, want: &Equivalent<'_>) -> Result<Option<Track>> {
+        self.read(|c| {
+            for (col, v) in [("t.mbid", want.mbid), ("t.isrc", want.isrc)] {
+                if let Some(v) = v.filter(|v| !v.is_empty()) {
+                    let t = c
+                        .query_row(
+                            &format!("SELECT {TRACK_COLS} FROM {TRACK_FROM} WHERE {col} = ?1 ORDER BY t.id LIMIT 1"),
+                            [v],
+                            map_track,
+                        )
+                        .optional()?;
+                    if t.is_some() {
+                        return Ok(t);
+                    }
+                }
+            }
+            let Some(artist) = want.artist.filter(|a| !a.is_empty()) else {
+                return Ok(None);
+            };
+            if want.title.trim().is_empty() {
+                return Ok(None);
+            }
+            let mut stmt = c.prepare(&format!(
+                "SELECT {TRACK_COLS} FROM {TRACK_FROM} WHERE t.sort_key = ?1 ORDER BY t.id LIMIT 50"
+            ))?;
+            let rows = stmt
+                .query_map([sort_key(want.title)], map_track)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let artist = name_key(artist);
+            let close = |t: &Track| match (want.duration_ms, t.duration_ms) {
+                (Some(a), Some(b)) => a.abs_diff(b) <= 3_000,
+                _ => true,
+            };
+            let album = want.album.map(name_key);
+            Ok(rows
+                .into_iter()
+                .filter(|t| name_key(&t.artist_display) == artist && close(t))
+                .max_by_key(|t| t.album_title.as_deref().map(name_key) == album))
         })
     }
 

@@ -22,6 +22,8 @@ pub enum BackendEvent {
         t: String,
         body: Value,
     },
+    /// The device's pin was removed: close its sessions (4003, PROTOCOL.md §6.3).
+    Revoked(DeviceId),
 }
 
 /// Which sessions receive a [`BackendEvent::Custom`].
@@ -37,6 +39,9 @@ pub enum EventTarget {
 pub struct Caller {
     pub peer: PeerRecord,
     pub session: u64,
+    /// Address the peer's connection comes from, when it connected directly
+    /// (none for sessions the player opened itself, such as relayed ones).
+    pub remote: Option<std::net::SocketAddr>,
 }
 
 /// What a player must provide to be controllable remotely.

@@ -193,6 +193,8 @@ pub struct DeviceItem {
     pub address: String,
     /// "Playing: …" / "Paused: …" when the hub shares its state.
     pub detail: String,
+    /// Listed at the hub; `remove_from_hub` applies.
+    pub in_hub: bool,
 }
 
 impl std::fmt::Debug for Core {
@@ -631,6 +633,16 @@ impl Core {
         }
     }
 
+    /// Removes another device from the hub: it leaves every device's list and
+    /// must pair with the hub again to come back.
+    pub fn remove_from_hub(&self, id: String) -> Result<(), CoreError> {
+        let id = tonearm_remote::DeviceId::parse(&id).ok_or_else(|| failed("invalid device id"))?;
+        let r = self
+            .remote()
+            .ok_or_else(|| failed("remote control is off"))?;
+        r.remove_from_hub(&id).map_err(failed)
+    }
+
     /// Controls another paired device; returns its name. Playback calls
     /// (`now_playing`, `queue`, `command`, `play_tracks`…) then act on it.
     pub fn control_device(&self, id: String) -> Result<String, CoreError> {
@@ -861,6 +873,7 @@ fn device_item(d: tonearm_app::remote::RemoteDevice) -> DeviceItem {
         is_hub: d.is_hub,
         address: d.addr.unwrap_or_default(),
         detail,
+        in_hub: d.in_hub,
     }
 }
 

@@ -300,6 +300,11 @@ pub struct Track {
     pub replay_gain: ReplayGain,
     pub explicit: bool,
     pub date_added: TimestampMs,
+    /// MusicBrainz recording ID.
+    #[serde(default)]
+    pub mbid: Option<String>,
+    #[serde(default)]
+    pub isrc: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

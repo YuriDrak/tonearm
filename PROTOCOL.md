@@ -495,6 +495,12 @@ A registered player MAY share its state: `hub.state`, body `{"state":PlayerState
 - Only devices pinned at the hub are listed (the hub itself is not).
 - `hub.subscribe` (body `{}`) makes the hub send `hub.devices_changed`, body `{"devices":[Entry…]}`, whenever an entry changes (registration, disconnect, state). Events are coalesced to at most 4 per second.
 
+### 16.4a Unpairing at the hub
+
+`hub.forget`, body `{"id":"<device id>"}`, response `{}`: the hub deletes its pin of that device and its registry entry, and closes its sessions with 4003 (§6.3). Any paired device with the `control` grant may send it, about another device (removing it from the home) or about itself (leaving the hub). Unknown ids are not an error.
+
+Addresses in `hub.register` are hints for direct connections. A device listening on every interface advertises `0.0.0.0:port`; the hub replaces an unspecified IP (and a loopback IP from a remote device) with the IP the uplink connects from, keeping the port, and drops unspecified addresses it cannot resolve.
+
 ### 16.5 Relay
 
 A controller that cannot reach a device directly asks the hub to bridge a session:

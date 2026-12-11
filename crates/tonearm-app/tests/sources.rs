@@ -278,3 +278,83 @@ fn plex_audiobookshelf_and_kodi_through_the_app() {
 
     core.shutdown();
 }
+
+/// "Play there" between devices that do not share a source: the target finds
+/// the same recording in its own library by ISRC, else by title and artist.
+#[test]
+fn items_from_another_device_resolve_to_the_same_recording_here() {
+    use tonearm_app::resolve::{LibraryResolver, Resolver};
+    use tonearm_remote::model::{ItemMeta, MediaHint, MediaRef, SourceRef};
+    use tonearm_testkit::{Tags, track};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut tags = Tags::basic("Halle", "Casiopea", "Halle");
+    tags.isrc = Some("JPA108500010".into());
+    track(
+        &dir.path().join("music"),
+        "Casiopea/Halle/01.flac",
+        1.0,
+        &tags,
+    );
+    track(
+        &dir.path().join("music"),
+        "Other/01.flac",
+        1.0,
+        &Tags::basic("Halle", "Someone Else", "Cover Versions"),
+    );
+    let core = AppCore::open(
+        AppConfig {
+            data_dir: dir.path().join("data"),
+            player: PlayerOptions::default(),
+        },
+        Box::new(tonearm_playback::output::NullOutput::new(44_100)),
+    )
+    .unwrap();
+    core.add_music_folder(&dir.path().join("music")).unwrap();
+    core.scan(false, &Default::default(), &mut |_| {}).unwrap();
+    let resolver = LibraryResolver::new(core.library().clone());
+
+    // A Navidrome item from the phone; this device has no such server.
+    let foreign = |hint: MediaHint| MediaRef {
+        source: SourceRef {
+            kind: "subsonic".into(),
+            server: "0123456789abcdef".into(),
+        },
+        id: "nd-42".into(),
+        hint,
+    };
+    let meta = |artist: &str, ms: u64| ItemMeta {
+        title: "halle".into(),
+        artist: Some(artist.into()),
+        album: Some("Halle".into()),
+        duration_ms: Some(ms),
+        ..Default::default()
+    };
+    let path_of = |r: Option<tonearm_app::resolve::Resolved>| r.map(|r| r.locator);
+
+    let by_isrc = foreign(MediaHint {
+        isrc: Some("JPA108500010".into()),
+        ..Default::default()
+    });
+    assert!(resolver.resolve(&by_isrc).is_none(), "no exact source here");
+    let found = path_of(resolver.resolve_item(&by_isrc, &ItemMeta::default())).unwrap();
+    assert!(found.ends_with("Casiopea/Halle/01.flac"), "{found}");
+
+    let plain = foreign(MediaHint::default());
+    let found = path_of(resolver.resolve_item(&plain, &meta("CASIOPEA", 1_400))).unwrap();
+    assert!(
+        found.ends_with("Casiopea/Halle/01.flac"),
+        "by title + artist: {found}"
+    );
+    assert!(
+        resolver
+            .resolve_item(&plain, &meta("Casiopea", 300_000))
+            .is_none(),
+        "a different length is a different recording"
+    );
+    assert!(
+        resolver
+            .resolve_item(&plain, &meta("Nobody", 1_000))
+            .is_none()
+    );
+}

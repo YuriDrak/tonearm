@@ -155,7 +155,7 @@ impl<B: PlayerBackend> PlayerServer<B> {
                 .await?;
         let inner = self.inner.clone();
         tokio::spawn(async move {
-            if let Err(e) = serve_ws(inner, ws, None).await {
+            if let Err(e) = serve_ws(inner, ws, None, None).await {
                 tracing::debug!(error = %e, "relayed session ended");
             }
         });
@@ -256,6 +256,7 @@ impl Drop for PendingGuard<'_> {
 }
 
 async fn handle_connection<B: PlayerBackend>(inner: Arc<Inner<B>>, tcp: TcpStream) -> Result<()> {
+    let remote = tcp.peer_addr().ok();
     inner.pending_handshakes.fetch_add(1, Ordering::SeqCst);
     let guard = PendingGuard(&inner.pending_handshakes);
     let relay_side: Mutex<Option<(String, usize)>> = Mutex::new(None);
@@ -284,7 +285,7 @@ async fn handle_connection<B: PlayerBackend>(inner: Arc<Inner<B>>, tcp: TcpStrea
         table.join(&id, side, ws).await;
         return Ok(());
     }
-    serve_ws(inner.clone(), ws, Some(guard)).await
+    serve_ws(inner.clone(), ws, Some(guard), remote).await
 }
 
 /// Runs the server side of a session on an established WebSocket, whichever
@@ -293,6 +294,7 @@ async fn serve_ws<B: PlayerBackend, S: Io>(
     inner: Arc<Inner<B>>,
     mut ws: WebSocketStream<S>,
     guard: Option<PendingGuard<'_>>,
+    remote: Option<SocketAddr>,
 ) -> Result<()> {
     let outcome = tokio::time::timeout(HANDSHAKE_TIMEOUT, prelude(&inner, &mut ws)).await;
     drop(guard);
@@ -307,7 +309,7 @@ async fn serve_ws<B: PlayerBackend, S: Io>(
         }
         Ok(Ok(v)) => v,
     };
-    run_session(inner, ws, secure, peer).await
+    run_session(inner, ws, secure, peer, remote).await
 }
 
 type PreludeError = (u16, RemoteError);
@@ -466,6 +468,7 @@ struct SessionCtx<'a, B> {
     inner: &'a Inner<B>,
     id: u64,
     peer: PeerRecord,
+    remote: Option<SocketAddr>,
     /// `state.subscribe` is active (state and queue events are forwarded).
     subscribed: bool,
     min_state_version: u64,
@@ -478,6 +481,7 @@ async fn run_session<B: PlayerBackend, S: Io>(
     mut ws: WebSocketStream<S>,
     mut secure: Secure,
     peer: PeerRecord,
+    remote: Option<SocketAddr>,
 ) -> Result<()> {
     let id = inner.next_session.fetch_add(1, Ordering::SeqCst);
     let (kill_tx, mut kill_rx) = watch::channel(None);
@@ -496,9 +500,10 @@ async fn run_session<B: PlayerBackend, S: Io>(
     let caller = Caller {
         peer: peer.clone(),
         session: id,
+        remote,
     };
     inner.backend.session_opened(&caller);
-    let result = session_loop(&inner, &mut ws, &mut secure, peer, id, &mut kill_rx).await;
+    let result = session_loop(&inner, &mut ws, &mut secure, peer, id, remote, &mut kill_rx).await;
     inner.sessions.lock().unwrap().remove(&id);
     inner.backend.session_closed(&caller);
     // A session that dies mid-transfer must not leave the source frozen.
@@ -536,6 +541,7 @@ async fn session_loop<B: PlayerBackend, S: Io>(
     secure: &mut Secure,
     peer: PeerRecord,
     id: u64,
+    remote: Option<SocketAddr>,
     kill_rx: &mut watch::Receiver<Option<u16>>,
 ) -> Result<u16> {
     let welcome = welcome_body(inner, peer.grant);
@@ -544,6 +550,7 @@ async fn session_loop<B: PlayerBackend, S: Io>(
         inner,
         id,
         peer,
+        remote,
         subscribed: false,
         min_state_version: 0,
         min_queue_version: 0,
@@ -577,6 +584,7 @@ async fn session_loop<B: PlayerBackend, S: Io>(
                 }
             }
             ev = event => match ev {
+                Some(Ok(BackendEvent::Revoked(d))) if d == ctx.peer.id => return Ok(close::UNKNOWN_PEER),
                 Some(Ok(ev)) => {
                     if let Some(env) = ctx.filter_event(ev) {
                         send(ws, secure, &env).await?;
@@ -721,6 +729,7 @@ async fn handle_request<B: PlayerBackend>(
             let caller = Caller {
                 peer: ctx.peer.clone(),
                 session: ctx.id,
+                remote: ctx.remote,
             };
             backend.extension(&caller, &t, body).await
         }

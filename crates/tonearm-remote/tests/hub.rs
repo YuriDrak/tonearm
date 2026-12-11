@@ -187,4 +187,13 @@ async fn registry_state_cache_and_relay() {
     drop(uplink);
     wait_registry(&mut hub_s, |d| !d.online).await;
     via.close().await;
+
+    // Removing it at the hub (§16.4a) drops it from the registry and unpairs it.
+    hub::forget(&hub_s, &p_identity.device_id()).await.unwrap();
+    let devices = hub::devices(&hub_s).await.unwrap();
+    assert!(devices.iter().all(|d| d.name != "Desk"), "{devices:?}");
+    assert!(
+        p_ctl.connect(&hub_addr).await.is_err(),
+        "a forgotten device must pair again"
+    );
 }

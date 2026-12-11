@@ -195,6 +195,15 @@ impl<B: PlayerBackend> HubBackend<B> {
         }
     }
 
+    /// Unpairs a device at the hub (a controller removing it, or the device
+    /// leaving): drops its pin and registry entry and closes its sessions.
+    fn forget(&self, id: &DeviceId) {
+        self.peers.remove(id);
+        self.registry.lock().unwrap().remove(id);
+        let _ = self.events.send(BackendEvent::Revoked(id.clone()));
+        self.changed();
+    }
+
     fn register(&self, caller: &Caller, r: Registration) {
         let device = HubDevice {
             id: caller.peer.id.clone(),
@@ -204,7 +213,7 @@ impl<B: PlayerBackend> HubBackend<B> {
             online: true,
             relay: r.relay,
             last_seen_ms: now_ms(),
-            addrs: r.addrs,
+            addrs: reachable_addrs(r.addrs, caller.remote),
             state: None,
         };
         self.registry.lock().unwrap().insert(
@@ -306,6 +315,15 @@ impl<B: PlayerBackend> PlayerBackend for HubBackend<B> {
                 self.subscribers.lock().unwrap().insert(caller.session);
                 Ok(json!({}))
             }
+            "hub.forget" => {
+                #[derive(Deserialize)]
+                struct B {
+                    id: DeviceId,
+                }
+                let b: B = serde_json::from_value(body).map_err(bad)?;
+                self.forget(&b.id);
+                Ok(json!({}))
+            }
             "hub.relay.open" => {
                 #[derive(Deserialize)]
                 struct B {
@@ -348,6 +366,37 @@ pub async fn devices(hub: &Session) -> Result<Vec<HubDevice>> {
     }
     let v = hub.request("hub.devices", json!({})).await?;
     Ok(serde_json::from_value::<R>(v)?.devices)
+}
+
+/// Asks the hub to unpair `id` (another device, or the caller itself to
+/// leave the hub), PROTOCOL.md §16.4a.
+pub async fn forget(hub: &Session, id: &DeviceId) -> Result<()> {
+    hub.request("hub.forget", json!({ "id": id })).await?;
+    Ok(())
+}
+
+/// Direct-address hints as other devices can use them. A device that
+/// listens on every interface advertises `0.0.0.0:port`; the hub replaces an
+/// unspecified (or, for a remote device, loopback) IP with the address the
+/// uplink comes from, keeping the advertised port.
+pub fn reachable_addrs(addrs: Vec<String>, seen: Option<std::net::SocketAddr>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in addrs {
+        let fixed = match (a.parse::<std::net::SocketAddr>(), seen) {
+            (Ok(sa), Some(seen))
+                if sa.ip().is_unspecified()
+                    || (sa.ip().is_loopback() && !seen.ip().is_loopback()) =>
+            {
+                std::net::SocketAddr::new(seen.ip(), sa.port()).to_string()
+            }
+            (Ok(sa), None) if sa.ip().is_unspecified() => continue,
+            _ => a,
+        };
+        if !out.contains(&fixed) {
+            out.push(fixed);
+        }
+    }
+    out
 }
 
 /// Opens a session to `target` through the hub's relay. `hub_addr` is the
@@ -524,4 +573,36 @@ async fn run_uplink<B: PlayerBackend>(
 /// The `ws://` URL of a player's main endpoint.
 pub fn endpoint_url(addr: &str) -> String {
     format!("ws://{addr}{WS_PATH}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reachable_addrs;
+
+    #[test]
+    fn advertised_addresses_become_reachable() {
+        let seen = Some("192.168.178.20:51234".parse().unwrap());
+        assert_eq!(
+            reachable_addrs(vec!["0.0.0.0:47130".into()], seen),
+            ["192.168.178.20:47130"]
+        );
+        assert_eq!(
+            reachable_addrs(
+                vec!["127.0.0.1:47130".into(), "10.0.0.5:47130".into()],
+                seen
+            ),
+            ["192.168.178.20:47130", "10.0.0.5:47130"]
+        );
+        let local = Some("127.0.0.1:40000".parse().unwrap());
+        assert_eq!(
+            reachable_addrs(vec!["127.0.0.1:47130".into()], local),
+            ["127.0.0.1:47130"],
+            "a device on the hub's own machine keeps loopback"
+        );
+        assert!(reachable_addrs(vec!["0.0.0.0:1".into()], None).is_empty());
+        assert_eq!(
+            reachable_addrs(vec!["phone.lan:47130".into()], seen),
+            ["phone.lan:47130"]
+        );
+    }
 }

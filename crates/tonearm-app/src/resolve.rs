@@ -40,7 +40,8 @@ pub fn new_item(p: &Provider, t: &Track) -> NewItem {
             id: t.remote_id.clone(),
             hint: MediaHint {
                 path: t.path.clone(),
-                ..MediaHint::default()
+                isrc: t.isrc.clone(),
+                mbid: t.mbid.clone(),
             },
         },
         meta: ItemMeta {
@@ -82,6 +83,12 @@ fn gain_tags(t: &Track) -> GainTags {
 /// Turns media references into playable locators.
 pub trait Resolver: Send + Sync + 'static {
     fn resolve(&self, media: &MediaRef) -> Option<Resolved>;
+
+    /// Like [`resolve`](Self::resolve), also using the item's metadata to
+    /// find the same recording elsewhere when its own source is not here.
+    fn resolve_item(&self, media: &MediaRef, _meta: &ItemMeta) -> Option<Resolved> {
+        self.resolve(media)
+    }
 }
 
 /// Resolves against the library (local providers), then falls back to the path hint.
@@ -121,6 +128,60 @@ fn file(path: &str, track: Option<TrackId>) -> Option<Resolved> {
     })
 }
 
+impl LibraryResolver {
+    /// A playable locator for a library track of provider `p`.
+    fn track(&self, p: &Provider, t: &Track) -> Option<Resolved> {
+        let audiobook = t.library_id.is_some_and(|lib| {
+            self.db.libraries(p.id).is_ok_and(|ls| {
+                ls.iter()
+                    .any(|l| l.id == lib && l.media_kind == MediaKind::Audiobook)
+            })
+        });
+        let extra = |r: Resolved| Resolved {
+            gain: gain_tags(t),
+            audiobook,
+            ..r
+        };
+        if p.kind == ProviderKind::Local {
+            return t
+                .path
+                .as_deref()
+                .and_then(|path| file(path, Some(t.id)))
+                .map(extra);
+        }
+        let secret = self
+            .secrets
+            .as_ref()
+            .zip(p.secret_ref.as_deref())
+            .and_then(|(s, key)| s.get(key));
+        crate::sources::stream_locator(p, secret.as_deref(), t).map(|locator| {
+            extra(Resolved {
+                locator,
+                extension: t.format.container.clone(),
+                track: Some(t.id),
+                ..Resolved::default()
+            })
+        })
+    }
+
+    /// The same recording in this device's library (another source).
+    fn equivalent(&self, media: &MediaRef, meta: &ItemMeta) -> Option<Resolved> {
+        let t = self
+            .db
+            .find_equivalent(&tonearm_library::Equivalent {
+                mbid: media.hint.mbid.as_deref(),
+                isrc: media.hint.isrc.as_deref(),
+                title: &meta.title,
+                artist: meta.artist.as_deref(),
+                album: meta.album.as_deref(),
+                duration_ms: meta.duration_ms,
+            })
+            .ok()??;
+        let p = self.db.get_provider(t.provider_id).ok()?;
+        self.track(&p, &t)
+    }
+}
+
 impl Resolver for LibraryResolver {
     fn resolve(&self, media: &MediaRef) -> Option<Resolved> {
         if let Ok(providers) = self.db.providers() {
@@ -130,40 +191,17 @@ impl Resolver for LibraryResolver {
                 let Ok(Some(t)) = self.db.find_track(p.id, &media.id) else {
                     continue;
                 };
-                let audiobook = t.library_id.is_some_and(|lib| {
-                    self.db.libraries(p.id).is_ok_and(|ls| {
-                        ls.iter()
-                            .any(|l| l.id == lib && l.media_kind == MediaKind::Audiobook)
-                    })
-                });
-                let extra = |r: Resolved| Resolved {
-                    gain: gain_tags(&t),
-                    audiobook,
-                    ..r
-                };
-                if p.kind == ProviderKind::Local {
-                    if let Some(r) = t.path.as_deref().and_then(|path| file(path, Some(t.id))) {
-                        return Some(extra(r));
-                    }
-                    continue;
-                }
-                let secret = self
-                    .secrets
-                    .as_ref()
-                    .zip(p.secret_ref.as_deref())
-                    .and_then(|(s, key)| s.get(key));
-                if let Some(locator) = crate::sources::stream_locator(p, secret.as_deref(), &t) {
-                    return Some(extra(Resolved {
-                        locator,
-                        extension: t.format.container.clone(),
-                        track: Some(t.id),
-                        ..Resolved::default()
-                    }));
+                if let Some(r) = self.track(p, &t) {
+                    return Some(r);
                 }
             }
         }
         // Path hint: another device's local file that also exists here, or a
         // file outside the library.
         media.hint.path.as_deref().and_then(|p| file(p, None))
+    }
+
+    fn resolve_item(&self, media: &MediaRef, meta: &ItemMeta) -> Option<Resolved> {
+        self.resolve(media).or_else(|| self.equivalent(media, meta))
     }
 }

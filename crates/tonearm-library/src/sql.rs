@@ -16,7 +16,7 @@ pub(crate) fn now_ms() -> TimestampMs {
 pub(crate) const TRACK_COLS: &str = "t.id, t.provider_id, t.library_id, t.remote_id, t.title, t.album_id, a.title, \
      t.artist_display, t.track_no, t.disc_no, t.duration_ms, t.year, t.path, t.container, t.codec, \
      t.bitrate_kbps, t.sample_rate, t.bit_depth, t.channels, t.rg_track_gain, t.rg_track_peak, \
-     t.rg_album_gain, t.rg_album_peak, t.explicit, t.date_added";
+     t.rg_album_gain, t.rg_album_peak, t.explicit, t.date_added, t.mbid, t.isrc";
 
 pub(crate) const TRACK_FROM: &str = "track t LEFT JOIN album a ON a.id = t.album_id";
 
@@ -51,6 +51,8 @@ pub(crate) fn map_track(r: &Row<'_>) -> rusqlite::Result<Track> {
         },
         explicit: r.get(23)?,
         date_added: r.get(24)?,
+        mbid: r.get(25)?,
+        isrc: r.get(26)?,
     })
 }
 

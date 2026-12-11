@@ -33,4 +33,4 @@ pub use error::{LibraryError, Result};
 pub use playlists::{EntryInput, Playlist, PlaylistEntry};
 pub use queue::{QueueSummary, StoredQueue};
 pub use search::SearchResults;
-pub use tracks::{Fingerprint, SyncState, UpsertOutcome};
+pub use tracks::{Equivalent, Fingerprint, SyncState, UpsertOutcome};

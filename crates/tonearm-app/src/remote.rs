@@ -87,6 +87,8 @@ pub struct RemoteDevice {
     pub addr: Option<String>,
     /// Last state shared through the hub.
     pub state: Option<PlayerState>,
+    /// Listed in the hub's registry (can be removed from the hub).
+    pub in_hub: bool,
 }
 
 /// Change notifications for UIs.
@@ -294,6 +296,7 @@ impl RemoteService {
             online: true,
             addr: Some(addr.to_owned()),
             state: None,
+            in_hub: false,
         };
         self.rt.block_on(session.close());
         if is_hub {
@@ -303,10 +306,21 @@ impl RemoteService {
         Ok(dev)
     }
 
-    /// Unpairs a device (and stops using it as hub).
+    /// Unpairs a device (and stops using it as hub). Forgetting the hub
+    /// first tells it to drop this device, so the home list stays clean.
     pub fn forget(&self, id: &DeviceId) {
-        self.peers.remove(id);
         let hub_addr = lock(&self.cfg).hub.clone();
+        let is_hub = self
+            .peers
+            .get(id)
+            .is_some_and(|p| p.last_addr.is_some() && p.last_addr == hub_addr);
+        if is_hub && let Some(s) = lock(&self.shared.hub_session).clone() {
+            let me = self.identity.device_id();
+            let _ = self.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), hub::forget(&s, &me)).await
+            });
+        }
+        self.peers.remove(id);
         if let Some(addr) = hub_addr
             && self
                 .peers
@@ -317,6 +331,16 @@ impl RemoteService {
             self.set_hub(None);
         }
         let _ = self.shared.events.send(RemoteEvent::DevicesChanged);
+    }
+
+    /// Removes another device from the hub: it disappears from every
+    /// device's list and must pair with the hub again to come back.
+    pub fn remove_from_hub(&self, id: &DeviceId) -> Result<(), RemoteServiceError> {
+        let s = lock(&self.shared.hub_session)
+            .clone()
+            .ok_or_else(|| RemoteServiceError::Other("not connected to a hub".into()))?;
+        self.rt.block_on(hub::forget(&s, id))?;
+        Ok(())
     }
 
     /// Uses `addr` as hub (or none) and reconnects.
@@ -391,6 +415,7 @@ impl RemoteService {
                 online: false,
                 addr: p.last_addr.clone(),
                 state: None,
+                in_hub: false,
             });
         }
         for d in lock(&self.shared.hub_devices).iter().filter(|d| d.id != me) {
@@ -400,6 +425,7 @@ impl RemoteService {
                     o.kind = d.kind;
                     o.online |= d.online;
                     o.state = d.state.clone();
+                    o.in_hub = true;
                     if o.addr.is_none() {
                         o.addr = d.addrs.first().cloned();
                     }
@@ -413,6 +439,7 @@ impl RemoteService {
                     online: d.online,
                     addr: d.addrs.first().cloned(),
                     state: d.state.clone(),
+                    in_hub: true,
                 }),
             }
         }
@@ -435,6 +462,7 @@ impl RemoteService {
                     online: true,
                     addr: d.addr(),
                     state: None,
+                    in_hub: false,
                 }),
             }
         }

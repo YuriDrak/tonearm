@@ -462,7 +462,9 @@ impl AppCore {
         let inputs: Vec<tonearm_library::EntryInput> = items
             .iter()
             .map(|i| tonearm_library::EntryInput {
-                track: resolver.resolve(&i.media).and_then(|r| r.track),
+                track: resolver
+                    .resolve_item(&i.media, &i.meta)
+                    .and_then(|r| r.track),
                 path: i.media.hint.path.clone(),
                 title: Some(i.meta.title.clone()),
                 duration_ms: i.meta.duration_ms,

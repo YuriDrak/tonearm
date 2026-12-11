@@ -508,7 +508,7 @@ impl Inner {
         for _ in 0..len {
             let item = self.queue.at(k)?;
             if !item.meta.unavailable
-                && let Some(r) = self.resolver.resolve(&item.media)
+                && let Some(r) = self.resolver.resolve_item(&item.media, &item.meta)
             {
                 return Some((k, r));
             }
@@ -561,7 +561,9 @@ impl Inner {
             // Repeat-one replays the same item; otherwise skip unplayable ones.
             if k == after {
                 let item = self.queue.at(k)?;
-                self.resolver.resolve(&item.media).map(|r| (k, r))
+                self.resolver
+                    .resolve_item(&item.media, &item.meta)
+                    .map(|r| (k, r))
             } else {
                 self.resolvable_from(k)
             }
@@ -729,7 +731,7 @@ impl Inner {
         items
             .into_iter()
             .map(|mut i| {
-                i.meta.unavailable = self.resolver.resolve(&i.media).is_none();
+                i.meta.unavailable = self.resolver.resolve_item(&i.media, &i.meta).is_none();
                 i
             })
             .collect()

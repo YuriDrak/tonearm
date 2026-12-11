@@ -497,6 +497,9 @@ private fun DeviceRow(d: DeviceItem, actions: Actions, onPair: () -> Unit) {
                 TextButton(onClick = { actions.fetch("Couldn't connect", { controlDevice(d.id) }) { actions.say("Controlling $it") } }) { Text("Control") }
                 TextButton(onClick = { actions.fetch("Couldn't move playback", { playThere(d.id) }) { actions.say("Playing on $it") } }) { Text("Play there") }
             }
+            if (d.inHub && !d.isHub) {
+                TextButton(onClick = { actions.run("Couldn't remove ${d.name} from the hub") { removeFromHub(d.id) } }) { Text("Remove from hub") }
+            }
             if (d.paired && d.id.isNotEmpty()) {
                 TextButton(onClick = { actions.run("Couldn't forget ${d.name}") { forgetDevice(d.id) } }) { Text("Forget") }
             } else if (!d.paired && d.address.isNotEmpty()) {
