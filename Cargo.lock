@@ -7476,7 +7476,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tonearm-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "lofty",
@@ -7499,7 +7499,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7510,7 +7510,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "png 0.17.16",
  "serde_json",
@@ -7531,7 +7531,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-dsp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7540,7 +7540,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "android_logger",
  "jni-sys 0.3.1",
@@ -7562,7 +7562,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-library"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "lofty",
  "rusqlite",
@@ -7576,7 +7576,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-linux"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "mpris-server",
@@ -7592,7 +7592,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-playback"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "rtrb",
@@ -7607,7 +7607,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-remote"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "futures-util",
@@ -7627,7 +7627,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-sources"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "futures-util",
@@ -7651,7 +7651,7 @@ dependencies = [
 
 [[package]]
 name = "tonearm-testkit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "data-encoding",
  "lofty",
@@ -7664,7 +7664,7 @@ dependencies = [
 
 [[package]]
 name = "tonearmd"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tokio",
  "tonearm-app",

@@ -35,7 +35,8 @@ on a wait-free render thread.
   local SQLite library (FTS5), with M3U import/export.
 - **Playback** — gapless, sample-exact splicing with crossfade, transport fades and
   resampling to the device rate. Decoding through symphonia; output through cpal
-  (PipeWire/PulseAudio/ALSA on Linux, AAudio on Android).
+  (PipeWire/PulseAudio/ALSA on Linux, AAudio on Android). Server streams start playing
+  while they download, seeks are instant, and slow links can stream as MP3 per server.
 - **DSP** — ReplayGain, preamp, 5/10/15/31-band graphic EQ over a live curve, parametric EQ,
   AutoEQ profile import, dynamics, crossfeed, limiter, skip-silence, speed/pitch. Every
   stage is bypassable and the bypass path is bit-identical to the input.

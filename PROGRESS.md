@@ -16,6 +16,8 @@ Scope (owner, 2026-12-10): media sources limited to Navidrome/Subsonic and Jelly
 
 Last updated: 2026-12-11. Phase 1 is code-complete. D7 (two machines with real audio) was run by hand on 2026-12-11: phone → desktop control through the owner's hub, with play, seek, a seek drag, next and previous checked over MPRIS. Still open: `--player` on the Pi.
 
+**Release 0.3.0** (2026-12-11): playback fixes and fast stream start (slice 12): audible position, distortion fixes in the DSP chain, progressive streaming with instant seeks, stale-note races after quick skips, per-server MP3 stream quality, Android playback logging and an audio-focus fix. Signed APK and static hub binaries on the [GitHub release](https://github.com/YuriDrak/tonearm/releases/tag/v0.3.0); notes in `docs/release-notes/0.3.0.md`.
+
 **Release 0.2.0** (2026-12-11): queue ownership and reliable remote commands, sharing servers between devices, the hub's `tonearmd pair` / Docker / self-hosting guide, streaming read-ahead with playback priority, the desktop UI rebuild and its graphic EQ. Signed APK and static hub binaries (aarch64, x86-64) on the [GitHub release](https://github.com/YuriDrak/tonearm/releases/tag/v0.2.0); notes in `docs/release-notes/0.2.0.md`.
 
 **Release 0.1.0** (2026-12-10): first public release. Signed Android APK attached to the
