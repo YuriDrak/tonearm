@@ -44,6 +44,10 @@ pub struct JellyfinConfig {
     pub device_id: String,
     /// Library (view) ids that are never synced.
     pub excluded_libraries: Vec<String>,
+    /// Ask the server to transcode (`mp3`); `None` plays the original file.
+    /// For slow links (a tunnel, mobile data).
+    pub transcode: Option<String>,
+    pub max_bitrate_kbps: Option<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -453,10 +457,44 @@ pub fn sync(
     Ok(ingest.finish(true, cancelled)?)
 }
 
-/// Original-file stream with the token in the query.
+/// Stream with the token in the query: the original file, or a transcode
+/// when `cfg.transcode` is set (`/Audio/{id}/stream.{container}`).
 pub fn stream_url(cfg: &JellyfinConfig, token: &str, id: &str) -> String {
-    format!(
-        "{}/Audio/{id}/stream?static=true&api_key={token}",
-        cfg.base()
-    )
+    match &cfg.transcode {
+        Some(codec) => {
+            let kbps = cfg.max_bitrate_kbps.unwrap_or(192);
+            format!(
+                "{}/Audio/{id}/stream.{codec}?audioCodec={codec}&audioBitRate={}&static=false&api_key={token}",
+                cfg.base(),
+                kbps * 1000
+            )
+        }
+        None => format!(
+            "{}/Audio/{id}/stream?static=true&api_key={token}",
+            cfg.base()
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_urls_for_original_and_transcoded() {
+        let mut cfg = JellyfinConfig {
+            base_url: "http://jf:8096/".into(),
+            ..JellyfinConfig::default()
+        };
+        assert_eq!(
+            stream_url(&cfg, "tok", "it1"),
+            "http://jf:8096/Audio/it1/stream?static=true&api_key=tok"
+        );
+        cfg.transcode = Some("mp3".into());
+        cfg.max_bitrate_kbps = Some(128);
+        assert_eq!(
+            stream_url(&cfg, "tok", "it1"),
+            "http://jf:8096/Audio/it1/stream.mp3?audioCodec=mp3&audioBitRate=128000&static=false&api_key=tok"
+        );
+    }
 }

@@ -109,6 +109,28 @@ fn subsonic_source_end_to_end() {
     assert!(got[..want.len()] == want[..] && got[want.len()..] == want[..]);
     assert!(server.request_count("download.view") >= 2);
 
+    // A slow link: the source streams MP3 transcodes from the next item on
+    // (the fake server sends the file as it is; the request is what counts).
+    use tonearm_app::sources::{StreamQuality, stream_quality};
+    core.set_stream_quality(id, StreamQuality::Mp3(192))
+        .unwrap();
+    let p = core.library().get_provider(id).unwrap();
+    assert_eq!(stream_quality(&p), StreamQuality::Mp3(192));
+    rec.lock().unwrap().clear();
+    core.play_tracks(&tracks[..1], 0).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while core.player().snapshot().playback != Playback::Stopped || rec.lock().unwrap().is_empty() {
+        assert!(Instant::now() < end, "transcoded playback did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(server.request_count("format=mp3") >= 1);
+    assert!(server.request_count("maxBitRate=192") >= 1);
+    core.set_stream_quality(id, StreamQuality::Original)
+        .unwrap();
+    let p = core.library().get_provider(id).unwrap();
+    assert_eq!(stream_quality(&p), StreamQuality::Original);
+    assert!(p.config.get("transcode").is_none());
+
     core.remove_source(id).unwrap();
     assert!(core.sources().unwrap().is_empty());
     assert!(

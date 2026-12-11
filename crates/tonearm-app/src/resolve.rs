@@ -157,7 +157,10 @@ impl LibraryResolver {
         crate::sources::stream_locator(p, secret.as_deref(), t).map(|locator| {
             extra(Resolved {
                 locator,
-                extension: t.format.container.clone(),
+                extension: match crate::sources::stream_quality(p) {
+                    crate::sources::StreamQuality::Mp3(_) => Some("mp3".into()),
+                    crate::sources::StreamQuality::Original => t.format.container.clone(),
+                },
                 track: Some(t.id),
                 ..Resolved::default()
             })

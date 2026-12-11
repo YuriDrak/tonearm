@@ -360,6 +360,63 @@ pub fn sync(
     }
 }
 
+/// Stream quality of a remote source. Transcoding trades fidelity for a
+/// start in a fraction of the time on a slow link (the owner's Navidrome
+/// through a tunnel: ~0.3 MB/s against ~0.09 MB/s for MP3 at 192 kbps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StreamQuality {
+    #[default]
+    Original,
+    /// MP3 at this bitrate (kbps). MP3, not Opus: the decoder has no Opus.
+    Mp3(u32),
+}
+
+impl StreamQuality {
+    /// The bitrates offered.
+    pub const MP3_RATES: [u32; 3] = [128, 192, 320];
+}
+
+/// The source's stream quality (Navidrome and Jellyfin).
+pub fn stream_quality(p: &Provider) -> StreamQuality {
+    let codec = p.config.get("transcode").and_then(|v| v.as_str());
+    let kbps = p
+        .config
+        .get("max_bitrate_kbps")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(192, |k| k as u32);
+    match codec {
+        Some("mp3") => StreamQuality::Mp3(kbps),
+        _ => StreamQuality::Original,
+    }
+}
+
+/// Sets the source's stream quality in its config (saved by the caller).
+pub fn set_stream_quality(p: &mut Provider, q: StreamQuality) -> Result<(), SourceError> {
+    if !matches!(
+        p.kind,
+        ProviderKind::Subsonic | ProviderKind::Jellyfin | ProviderKind::Emby
+    ) {
+        return Err(unsupported(p.kind));
+    }
+    let Some(cfg) = p.config.as_object_mut() else {
+        return Err(SourceError::new(
+            SourceErrorKind::Other,
+            "bad source config",
+        ));
+    };
+    match q {
+        StreamQuality::Original => {
+            cfg.remove("transcode");
+            cfg.remove("max_bitrate_kbps");
+        }
+        StreamQuality::Mp3(kbps) => {
+            cfg.insert("transcode".into(), "mp3".into());
+            cfg.insert("max_bitrate_kbps".into(), kbps.into());
+        }
+    }
+    Ok(())
+}
+
 /// What the engine opens for a track of a remote provider.
 pub fn stream_locator(provider: &Provider, secret: Option<&str>, track: &Track) -> Option<String> {
     match provider.kind {

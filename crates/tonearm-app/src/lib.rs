@@ -455,6 +455,23 @@ impl AppCore {
         Ok(())
     }
 
+    /// Sets a remote source's stream quality (original or transcoded); the
+    /// next item started uses it.
+    pub fn set_stream_quality(
+        &self,
+        id: ProviderId,
+        q: sources::StreamQuality,
+    ) -> Result<(), sources::SourceError> {
+        let db_err = |e: tonearm_library::LibraryError| {
+            sources::SourceError::new(sources::SourceErrorKind::Other, e.to_string())
+        };
+        let mut p = self.db.get_provider(id).map_err(db_err)?;
+        sources::set_stream_quality(&mut p, q)?;
+        self.db.update_provider(&p).map_err(db_err)?;
+        tracing::info!(source = id.0, quality = ?q, "stream quality");
+        Ok(())
+    }
+
     /// Configured sources, in display order.
     pub fn sources(&self) -> Result<Vec<tonearm_core::model::Provider>> {
         Ok(self.db.providers()?)

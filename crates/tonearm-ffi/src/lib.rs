@@ -115,6 +115,9 @@ pub struct SourceItem {
     pub kind: String,
     pub track_count: u64,
     pub last_sync: String,
+    /// Stream quality: 0 = the original files, otherwise MP3 at this
+    /// bitrate (kbps), transcoded by the server.
+    pub stream_kbps: u32,
 }
 
 /// Transport and queue commands.
@@ -722,6 +725,10 @@ impl Core {
                     last_sync: state
                         .and_then(|s| s.last_message)
                         .unwrap_or_else(|| "not synced yet".into()),
+                    stream_kbps: match tonearm_app::sources::stream_quality(&p) {
+                        tonearm_app::sources::StreamQuality::Original => 0,
+                        tonearm_app::sources::StreamQuality::Mp3(k) => k,
+                    },
                 }
             })
             .collect())
@@ -777,6 +784,20 @@ impl Core {
                 SourceErrorKind::Unreachable => CoreError::Unreachable { reason: e.message },
                 _ => CoreError::Failed { reason: e.message },
             })
+    }
+
+    /// Stream quality of a server: 0 = original files, or MP3 at 128, 192
+    /// or 320 kbps (for slow links). Applies from the next item.
+    pub fn set_source_quality(&self, id: i64, mp3_kbps: u32) -> Result<(), CoreError> {
+        use tonearm_app::sources::StreamQuality;
+        let q = match mp3_kbps {
+            0 => StreamQuality::Original,
+            k if StreamQuality::MP3_RATES.contains(&k) => StreamQuality::Mp3(k),
+            k => return Err(failed(format!("unsupported bitrate {k}"))),
+        };
+        self.app
+            .set_stream_quality(ProviderId(id), q)
+            .map_err(|e| failed(e.message))
     }
 
     pub fn remove_source(&self, id: i64) -> Result<(), CoreError> {
