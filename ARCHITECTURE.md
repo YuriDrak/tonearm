@@ -402,6 +402,14 @@ sequenceDiagram
 - Output via cpal's PipeWire backend (fallback: ALSA `default`). An exclusive ALSA `hw:` mode is a post-v1 item.
 - A logind inhibitor lock prevents idle sleep while playing.
 
+### 7.6 Position, seeking and streaming (slice 12)
+
+- **Audible position.** The output tracks frames consumed by the device (`frames_out`) and the frames still in its buffer (cpal playback − callback timestamps, plus half a period). Position and engine notes (`Started`, `Ended`, `Idle`) are released against `heard_frames`, so they follow what is heard. Silence pulled after the last real frame counts as heard, so the end of the queue is still reported. Xruns and device changes are counted, not treated as failures (the backend recovers; rebuilding cost ~300 ms). A watchdog reopens a device that consumes faster than real time.
+- **Stale notes.** Notes trail the audio, so a note can describe a state that a newer command has already replaced. The controller drops a `Started` whose slot was reloaded or is no longer current or next. It also drops an `Idle` sent before the latest `Activate` (the render counts activations). The player ignores a `TrackStarted` whose key is older than its latest load, since engine keys only grow.
+- **Seeks.** The controller collapses bursts into the last seek. The worker seeks the open decoder in place, with no new request or probe, and keeps only its newest command. The render applies the seek at once: the output fades the audible audio over 5 ms and drops the stale ring (`flush_to`), and DSP state is cleared. The position holds at the target until new audio is heard. During a crossfade, a seek applies to the incoming track. MPRIS emits `Seeked` when a state change carries only the position.
+- **Progressive HTTP reader** (`tonearm-sources::http::StreamReader`). A download thread fills a growing buffer from one open-ended Range request, and reads return as soon as their bytes arrive. Memory is bounded: a head cache, 8 MB behind, 48 MB ahead. A far seek cancels the request and restarts at the offset. After a seek, the first request is a 64 KB window, so a FLAC without a seektable bisects on one keep-alive connection. It goes open-ended only when the reader nears the window's end. A cancelled body is drained so its connection returns to the pool. The last 16 KB are fetched in parallel with the first response, so the probe's ID3v1/APE footer reads never move the download. A read waits at most 1 s for the tail, then falls back to a request. Servers without ranges are read sequentially. When the link is shared, a stream far ahead yields it to one about to starve.
+- **Stream quality.** Per source: original, or MP3 at 128/192/320 kbps (Subsonic `format`/`maxBitRate`, Jellyfin `/Audio/{id}/stream.mp3`). It is stored in the provider config and meant for slow links. Opus is not offered because symphonia has no Opus decoder.
+
 ---
 
 ## 8. DSP (`tonearm-dsp`)
