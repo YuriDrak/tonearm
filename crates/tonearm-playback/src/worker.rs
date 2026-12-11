@@ -54,6 +54,8 @@ pub(crate) struct Worker {
 
 struct Active {
     generation: u32,
+    locator: String,
+    extension: Option<String>,
     decoder: Option<Decoder>,
     /// End marker still to be delivered (with error flag).
     pending_eos: Option<bool>,
@@ -69,7 +71,7 @@ impl Worker {
         let mut active: Option<Active> = None;
         loop {
             let busy = active.is_some();
-            let cmd = if busy {
+            let mut cmd = if busy {
                 match self.cmds.try_recv() {
                     Ok(c) => Some(c),
                     Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -82,6 +84,17 @@ impl Worker {
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             };
+            // Only the newest command matters for this slot: a backlog of
+            // loads/seeks queued while a slow open ran is skipped, not
+            // replayed one by one (what froze rapid seeks on streams).
+            if cmd.is_some() {
+                while let Ok(c) = self.cmds.try_recv() {
+                    if matches!(cmd, Some(WorkerCmd::Shutdown)) {
+                        break;
+                    }
+                    cmd = Some(c);
+                }
+            }
             match cmd {
                 Some(WorkerCmd::Shutdown) => return,
                 Some(WorkerCmd::Idle) => active = None,
@@ -91,7 +104,14 @@ impl Worker {
                     extension,
                     start_ms,
                 }) => {
-                    active = Some(self.open(generation, &locator, extension.as_deref(), start_ms));
+                    active = Some(match active.take() {
+                        // Same media: reposition the open decoder (no new
+                        // connection or probe for a stream).
+                        Some(a) if a.locator == locator && a.decoder.is_some() => {
+                            self.seek(a, generation, start_ms)
+                        }
+                        _ => self.open(generation, &locator, extension.as_deref(), start_ms),
+                    });
                 }
                 None => {}
             }
@@ -184,6 +204,8 @@ impl Worker {
                 });
                 Active {
                     generation,
+                    locator: locator.to_owned(),
+                    extension: ext.map(str::to_owned),
                     decoder: Some(d),
                     pending_eos: None,
                     envelope: Envelope::new(self.rate, start_ms == 0),
@@ -200,6 +222,8 @@ impl Worker {
                 });
                 Active {
                     generation,
+                    locator: locator.to_owned(),
+                    extension: ext.map(str::to_owned),
                     decoder: None,
                     pending_eos: Some(true),
                     envelope: Envelope::new(self.rate, false),
@@ -208,6 +232,36 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Seeks the open decoder of `a` to `start_ms` under a new generation;
+    /// reopens the media if the in-place seek fails.
+    fn seek(&self, mut a: Active, generation: u32, start_ms: u64) -> Active {
+        let ok = a
+            .decoder
+            .as_mut()
+            .is_some_and(|d| d.seek_ms(start_ms).is_ok());
+        if !ok {
+            return self.open(generation, &a.locator, a.extension.as_deref(), start_ms);
+        }
+        let (old, new) = (u64::from(a.generation), u64::from(generation));
+        self.published.load_gens[self.slot].store(new, Ordering::Relaxed);
+        self.published.total_gens[self.slot].store(new, Ordering::Release);
+        // Smart-fade data is in track frames, so it survives a seek; an
+        // analysis still running stopped when the generation moved on.
+        let p = &self.published;
+        if p.tail_gens[self.slot].load(Ordering::Acquire) == old {
+            p.lead_gens[self.slot].store(new, Ordering::Release);
+            p.tail_gens[self.slot].store(new, Ordering::Release);
+        } else {
+            self.analyse(generation, &a.locator, a.extension.as_deref());
+        }
+        a.generation = generation;
+        a.pending_eos = None;
+        a.envelope = Envelope::new(self.rate, start_ms == 0);
+        a.start_frame = start_ms * u64::from(self.rate) / 1000;
+        a.lead_published = start_ms > 0;
+        a
     }
 
     /// Publishes the first audible frame once known (or once it is clear the

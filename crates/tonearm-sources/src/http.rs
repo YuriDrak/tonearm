@@ -246,10 +246,425 @@ impl Client {
         RangeReader::open(self.agent.clone(), url, false)
     }
 
-    /// A reader for playback: fetches the next chunk while the current one is
-    /// decoded, and has priority over background downloads.
-    pub fn stream(&self, url: &str) -> Result<RangeReader, HttpError> {
+    /// A reader for playback: progressive (bytes are readable as they
+    /// arrive), with priority over background downloads. See [`StreamReader`].
+    pub fn stream(&self, url: &str) -> Result<StreamReader, HttpError> {
+        StreamReader::open(self.agent.clone(), url)
+    }
+
+    /// The pre-progressive playback reader (256 KB range chunks fetched one
+    /// ahead). Kept for comparison measurements.
+    pub fn chunked_stream(&self, url: &str) -> Result<RangeReader, HttpError> {
         RangeReader::open(self.agent.clone(), url, true)
+    }
+}
+
+// ---- progressive playback reader --------------------------------------------
+
+/// Bytes kept from the start of the resource whatever the window: probes
+/// and container indexes read there, and a restart from 0 must not refetch.
+const HEAD_BYTES: usize = 256 * 1024;
+/// Bytes kept behind the read position (short seeks back are free).
+const KEEP_BEHIND: usize = 8 * 1024 * 1024;
+/// The download pauses this far ahead of the read position.
+const AHEAD_CAP: usize = 48 * 1024 * 1024;
+/// Below this much ahead of the reader the stream is urgent: it holds the
+/// playback priority, and other streams (the next item) yield to it.
+const URGENT_AHEAD: usize = 1024 * 1024;
+/// A read this far beyond the downloaded end waits for the download rather
+/// than starting a new request.
+const WAIT_GAP: u64 = 512 * 1024;
+/// A read waits this long for bytes before failing.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Size of one network read.
+const PIECE: usize = 32 * 1024;
+
+#[derive(Debug, Default)]
+struct StreamState {
+    /// Offset of `data[0]`.
+    base: u64,
+    data: Vec<u8>,
+    head: Vec<u8>,
+    len: Option<u64>,
+    /// The server answers range requests (206).
+    ranges: bool,
+    /// The first response arrived (`len`/`ranges` known) or failed.
+    ready: bool,
+    /// The current download reached the end of the resource.
+    done: bool,
+    error: Option<String>,
+    /// Download generation; a download thread exits once it is not current.
+    job: u64,
+    /// The reader's position, for flow control.
+    reader_pos: u64,
+    content_type: Option<String>,
+    closed: bool,
+}
+
+impl StreamState {
+    fn end(&self) -> u64 {
+        self.base + self.data.len() as u64
+    }
+}
+
+#[derive(Debug, Default)]
+struct StreamShared {
+    st: Mutex<StreamState>,
+    cv: Condvar,
+}
+
+impl StreamShared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StreamState> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Progressive `Read + Seek` over an HTTP resource for playback.
+///
+/// One open-ended request (`Range: bytes=N-`) per position streams into a
+/// growing buffer on a background thread; reads return as soon as the bytes
+/// they need have arrived, so the decoder starts on the first packets
+/// instead of after a whole chunk. Seeking inside the buffered window (or a
+/// little past its end) costs nothing; seeking elsewhere cancels the
+/// download and starts a new range request at the new offset. Servers
+/// without range support are read sequentially (a seek back restarts the
+/// body and skips forward).
+///
+/// Memory is bounded: the first [`HEAD_BYTES`] are always kept, plus up to
+/// [`KEEP_BEHIND`] behind and [`AHEAD_CAP`] ahead of the read position.
+pub struct StreamReader {
+    agent: ureq::Agent,
+    url: String,
+    auth: Option<String>,
+    shared: std::sync::Arc<StreamShared>,
+    pos: u64,
+}
+
+impl std::fmt::Debug for StreamReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let st = self.shared.lock();
+        f.debug_struct("StreamReader")
+            .field("len", &st.len)
+            .field("pos", &self.pos)
+            .field("ranges", &st.ranges)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StreamReader {
+    fn open(agent: ureq::Agent, url: &str) -> Result<Self, HttpError> {
+        let (url, auth) = split_userinfo(url)?;
+        let r = StreamReader {
+            agent,
+            url,
+            auth,
+            shared: std::sync::Arc::default(),
+            pos: 0,
+        };
+        r.start(0, true);
+        // Wait for the response headers: the decoder asks for the length
+        // and seekability while probing.
+        let mut st = r.shared.lock();
+        let deadline = Instant::now() + READ_TIMEOUT;
+        while !st.ready && Instant::now() < deadline {
+            st = r
+                .shared
+                .cv
+                .wait_timeout(st, Duration::from_millis(200))
+                .map(|(g, _)| g)
+                .unwrap_or_else(|e| e.into_inner().0);
+        }
+        if let Some(e) = st.error.clone().filter(|_| st.data.is_empty()) {
+            return Err(HttpError::Url(e));
+        }
+        if !st.ready {
+            return Err(HttpError::Url(format!("{}: no response", r.url)));
+        }
+        drop(st);
+        Ok(r)
+    }
+
+    pub fn content_type(&self) -> Option<String> {
+        self.shared.lock().content_type.clone()
+    }
+
+    pub fn len(&self) -> Option<u64> {
+        self.shared.lock().len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == Some(0)
+    }
+
+    /// Seekable when the length is known; without range support a seek
+    /// back is served by restarting the body.
+    pub fn is_seekable(&self) -> bool {
+        self.len().is_some()
+    }
+
+    /// Starts a download at `start` (a new job; the previous one stops).
+    fn start(&self, start: u64, first: bool) {
+        let job = {
+            let mut st = self.shared.lock();
+            st.job += 1;
+            st.done = false;
+            st.error = None;
+            st.base = start;
+            st.data.clear();
+            if !first {
+                // Only the head survives a restart.
+                st.data.shrink_to(PIECE * 8);
+            }
+            st.job
+        };
+        self.shared.cv.notify_all();
+        let (agent, url, auth) = (self.agent.clone(), self.url.clone(), self.auth.clone());
+        let shared = self.shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("tonearm-stream".into())
+            .spawn(move || download(&shared, &agent, &url, auth.as_deref(), start, job, first));
+        if let Err(e) = spawned {
+            let mut st = self.shared.lock();
+            st.error = Some(format!("cannot start download: {e}"));
+            st.ready = true;
+            self.shared.cv.notify_all();
+        }
+    }
+}
+
+/// Body of one download job. Appends to the shared buffer until the end of
+/// the resource, an error, or the job is superseded.
+fn download(
+    shared: &StreamShared,
+    agent: &ureq::Agent,
+    url: &str,
+    auth: Option<&str>,
+    start: u64,
+    job: u64,
+    first: bool,
+) {
+    let current = |st: &StreamState| st.job == job && !st.closed;
+    let fail = |msg: String| {
+        let mut st = shared.lock();
+        if current(&st) {
+            st.error = Some(msg);
+            st.ready = true;
+            shared.cv.notify_all();
+        }
+    };
+    let mut urgent = Some(AudioFetch::begin());
+    let mut req = agent.get(url).header("Range", format!("bytes={start}-"));
+    if let Some(a) = auth {
+        req = req.header("Authorization", a);
+    }
+    let resp = match req.call() {
+        Ok(r) => r,
+        Err(e) => return fail(format!("{url}: {e}")),
+    };
+    let status = resp.status().as_u16();
+    let ranged = status == 206;
+    // A server that ignores the range sends the whole body: skip to `start`.
+    let mut skip = if ranged { 0 } else { start };
+    {
+        let mut st = shared.lock();
+        if !current(&st) {
+            return;
+        }
+        if first {
+            st.ranges = ranged;
+            st.content_type = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            st.len = if ranged {
+                resp.headers()
+                    .get("content-range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.rsplit('/').next())
+                    .and_then(|t| t.parse().ok())
+            } else {
+                resp.body().content_length().or_else(|| {
+                    resp.headers()
+                        .get("content-length")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse().ok())
+                })
+            };
+        }
+        st.ready = true;
+        shared.cv.notify_all();
+    }
+    let mut body = resp.into_body().into_reader();
+    let mut piece = vec![0u8; PIECE];
+    loop {
+        let n = match body.read(&mut piece) {
+            Ok(0) => {
+                let mut st = shared.lock();
+                if current(&st) {
+                    st.done = true;
+                    shared.cv.notify_all();
+                }
+                return;
+            }
+            Ok(n) => n,
+            Err(e) => return fail(format!("{url}: {e}")),
+        };
+        let mut bytes = &piece[..n];
+        if skip > 0 {
+            let k = (skip as usize).min(bytes.len());
+            skip -= k as u64;
+            bytes = &bytes[k..];
+            if bytes.is_empty() {
+                continue;
+            }
+        }
+        let mut st = shared.lock();
+        if !current(&st) {
+            return;
+        }
+        // The head cache.
+        let end = st.end();
+        if (end as usize) < HEAD_BYTES && st.head.len() as u64 == end {
+            let take = (HEAD_BYTES - end as usize).min(bytes.len());
+            st.head.extend_from_slice(&bytes[..take]);
+        }
+        st.data.extend_from_slice(bytes);
+        // Drop what is far behind the reader.
+        let behind = st.reader_pos.saturating_sub(st.base) as usize;
+        if behind > KEEP_BEHIND * 2 {
+            let k = behind - KEEP_BEHIND;
+            st.data.drain(..k);
+            st.base += k as u64;
+        }
+        shared.cv.notify_all();
+        // Flow control and priority.
+        loop {
+            let ahead = st.end().saturating_sub(st.reader_pos) as usize;
+            if ahead < URGENT_AHEAD {
+                urgent.get_or_insert_with(AudioFetch::begin);
+            } else {
+                urgent = None;
+            }
+            if !current(&st) {
+                return;
+            }
+            if ahead > AHEAD_CAP {
+                st = shared
+                    .cv
+                    .wait_timeout(st, Duration::from_millis(500))
+                    .map(|(g, _)| g)
+                    .unwrap_or_else(|e| e.into_inner().0);
+                continue;
+            }
+            break;
+        }
+        drop(st);
+        // Well ahead: yield the link to a stream that is about to starve
+        // (the current item while this one is the next).
+        if urgent.is_none() && audio_fetching() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for StreamReader {
+    fn drop(&mut self) {
+        let mut st = self.shared.lock();
+        st.closed = true;
+        drop(st);
+        self.shared.cv.notify_all();
+    }
+}
+
+impl Read for StreamReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let deadline = Instant::now() + READ_TIMEOUT;
+        let mut restarted = false;
+        let mut st = self.shared.lock();
+        loop {
+            let pos = self.pos;
+            // The head cache serves the start of the resource.
+            if (pos as usize) < st.head.len() && (pos < st.base || pos >= st.end()) {
+                let off = pos as usize;
+                let n = out.len().min(st.head.len() - off);
+                out[..n].copy_from_slice(&st.head[off..off + n]);
+                self.pos += n as u64;
+                st.reader_pos = self.pos;
+                return Ok(n);
+            }
+            if pos >= st.base && pos < st.end() {
+                let off = (pos - st.base) as usize;
+                let n = out.len().min(st.data.len() - off);
+                out[..n].copy_from_slice(&st.data[off..off + n]);
+                self.pos += n as u64;
+                st.reader_pos = self.pos;
+                drop(st);
+                self.shared.cv.notify_all();
+                return Ok(n);
+            }
+            if st.len.is_some_and(|l| pos >= l) {
+                return Ok(0);
+            }
+            let downloading = !st.done && st.error.is_none();
+            if pos >= st.base && downloading && pos - st.end() <= WAIT_GAP {
+                // Coming soon: wait for the download.
+                st.reader_pos = pos;
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "stream stalled"));
+                }
+                st = self
+                    .shared
+                    .cv
+                    .wait_timeout(st, Duration::from_millis(200))
+                    .map(|(g, _)| g)
+                    .unwrap_or_else(|e| e.into_inner().0);
+                continue;
+            }
+            if st.done && pos >= st.end() && pos >= st.base {
+                return Ok(0); // the body ended early (unknown length)
+            }
+            // Outside the window (a seek), or the download failed where we
+            // need data: a new request from here, once per read.
+            if restarted {
+                let e = st
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "stream restart failed".into());
+                return Err(io_err(e));
+            }
+            restarted = true;
+            st.reader_pos = pos;
+            drop(st);
+            self.start(pos, false);
+            st = self.shared.lock();
+        }
+    }
+}
+
+impl Seek for StreamReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let target = match to {
+            SeekFrom::Start(p) => p as i64,
+            SeekFrom::Current(d) => self.pos as i64 + d,
+            SeekFrom::End(d) => match self.len() {
+                Some(l) => l as i64 + d,
+                None => return Err(io::Error::new(io::ErrorKind::Unsupported, "unknown length")),
+            },
+        };
+        if target < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek before start",
+            ));
+        }
+        // Lazy: the next read decides between the buffer, a short wait and
+        // a new request, so a burst of seeks costs nothing.
+        self.pos = target as u64;
+        Ok(self.pos)
     }
 }
 

@@ -627,11 +627,9 @@ impl Controller {
                         generation,
                         start_frame,
                     });
-                    if let Some(n) = self.next.take()
-                        && let Some(next_item) = self.slots[n].item.clone()
-                    {
-                        self.prepare_next(next_item);
-                    }
+                    // The prepared next item stays valid (its pre-buffer starts
+                    // at 0); the render reports `Abandoned` if a crossfade into
+                    // it had begun and it must be prepared again.
                 }
             }
             Ctl::Transitions(t) => {
@@ -699,6 +697,22 @@ impl Controller {
                 }
             }
             RenderNote::Paused => {}
+            RenderNote::Abandoned { slot } => {
+                if self.current == Some(slot) {
+                    // The Started note of the crossfade was handled already:
+                    // the outgoing item is current again.
+                    self.current = Some(1 - slot);
+                    self.next = Some(slot);
+                    if let Some(key) = self.key_of(1 - slot) {
+                        self.emit(Event::TrackStarted { key });
+                    }
+                }
+                if self.next == Some(slot)
+                    && let Some(item) = self.slots[slot].item.clone()
+                {
+                    self.prepare_next(item);
+                }
+            }
             RenderNote::Idle => {
                 self.current = None;
                 self.next = None;
@@ -739,6 +753,22 @@ impl Controller {
         loop {
             match self.ctl.recv_timeout(Duration::from_millis(4)) {
                 Ok(c) => {
+                    // A burst of seeks (repeated clicks, key repeat, a remote)
+                    // collapses into the last one: each would reposition the
+                    // decoder for audio nobody hears.
+                    let mut c = c;
+                    loop {
+                        match self.ctl.try_recv() {
+                            Ok(Ctl::Seek(ms)) if matches!(c, Ctl::Seek(_)) => c = Ctl::Seek(ms),
+                            Ok(other) => {
+                                if !self.handle(c) {
+                                    return;
+                                }
+                                c = other;
+                            }
+                            Err(_) => break,
+                        }
+                    }
                     if !self.handle(c) {
                         return;
                     }

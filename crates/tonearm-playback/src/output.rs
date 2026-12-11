@@ -39,7 +39,13 @@ pub struct OutputShared {
     pub(crate) device_xruns: AtomicU64,
     /// Times the device clock was caught running faster than real time.
     pub(crate) clock_faults: AtomicU64,
+    /// Ring frames before this index are stale (a seek): the callback fades
+    /// out over [`FLUSH_FADE_MS`] and drops the rest instead of playing it.
+    pub(crate) flush_to: AtomicU64,
 }
+
+/// Fade applied to the audible stale audio when the ring is flushed.
+pub const FLUSH_FADE_MS: f32 = 5.0;
 
 impl Default for OutputShared {
     fn default() -> Self {
@@ -54,6 +60,7 @@ impl Default for OutputShared {
             silence_run: AtomicU64::new(0),
             device_xruns: AtomicU64::new(0),
             clock_faults: AtomicU64::new(0),
+            flush_to: AtomicU64::new(0),
         }
     }
 }
@@ -136,11 +143,14 @@ impl ClockWatch {
     }
 }
 
-/// Per-callback state kept by a backend (current smoothed gain).
+/// Per-callback state kept by a backend (current smoothed gain, flush fade).
 #[derive(Debug, Clone, Copy)]
 pub struct FillState {
     gain: f32,
     step: f32,
+    fade_len: u32,
+    fade_left: u32,
+    seen_flush: u64,
 }
 
 impl FillState {
@@ -149,12 +159,19 @@ impl FillState {
         FillState {
             gain: 1.0,
             step: 1.0 / (rate as f32 * 0.010),
+            fade_len: ((rate as f32 * FLUSH_FADE_MS * 0.001) as u32).max(1),
+            fade_left: 0,
+            seen_flush: 0,
         }
     }
 }
 
 /// Fills `out` (interleaved stereo) from the ring. Real-time safe: no locks,
 /// no allocation. Returns the number of frames that came from the ring.
+///
+/// After a flush request ([`OutputShared::flush_to`]) the stale frames still
+/// in the ring are faded out over [`FLUSH_FADE_MS`] and the rest dropped
+/// (counted as taken, so frame counters stay in the ring's domain).
 #[inline]
 pub fn fill(
     out: &mut [f32],
@@ -164,36 +181,61 @@ pub fn fill(
 ) -> usize {
     let target = shared.volume();
     let frames = out.len() / CHANNELS;
-    let mut got = 0;
+    let mut taken = shared.frames_out.load(Ordering::Relaxed);
+    let flush = shared.flush_to.load(Ordering::Relaxed);
+    if flush > st.seen_flush {
+        st.seen_flush = flush;
+        st.fade_left = st.fade_len;
+    }
+    let start = taken;
+    let mut audible = 0;
     for f in 0..frames {
         if st.gain < target {
             st.gain = (st.gain + st.step).min(target);
         } else if st.gain > target {
             st.gain = (st.gain - st.step).max(target);
         }
-        if ring.slots() >= CHANNELS {
-            for c in 0..CHANNELS {
-                out[f * CHANNELS + c] = ring.pop().unwrap_or(0.0) * st.gain;
+        let o = &mut out[f * CHANNELS..f * CHANNELS + CHANNELS];
+        if taken < flush && st.fade_left == 0 {
+            // Drop the stale remainder in one go.
+            while taken < flush && ring.slots() >= CHANNELS {
+                for _ in 0..CHANNELS {
+                    let _ = ring.pop();
+                }
+                taken += 1;
             }
-            got += 1;
+        }
+        if ring.slots() >= CHANNELS {
+            let g = if taken < flush {
+                st.fade_left -= 1;
+                st.gain * (st.fade_left as f32 / st.fade_len as f32)
+            } else {
+                audible += 1;
+                st.gain
+            };
+            for x in o.iter_mut() {
+                *x = ring.pop().unwrap_or(0.0) * g;
+            }
+            taken += 1;
         } else {
-            out[f * CHANNELS..f * CHANNELS + CHANNELS].fill(0.0);
+            o.fill(0.0);
         }
     }
-    shared.frames_out.fetch_add(got as u64, Ordering::Relaxed);
-    if got == frames {
+    let got = (taken - start) as usize;
+    shared.frames_out.store(taken, Ordering::Relaxed);
+    if audible == frames {
         shared.silence_run.store(0, Ordering::Relaxed);
-    } else if got > 0 {
+    } else if audible > 0 {
         // Real frames first, then padding: the run restarts after them.
         shared
             .silence_run
-            .store((frames - got) as u64, Ordering::Relaxed);
+            .store((frames - audible) as u64, Ordering::Relaxed);
     } else {
         shared
             .silence_run
             .fetch_add(frames as u64, Ordering::Relaxed);
     }
-    if got < frames && shared.expecting.load(Ordering::Relaxed) {
+    if audible < frames && shared.expecting.load(Ordering::Relaxed) {
         shared.underruns.fetch_add(1, Ordering::Relaxed);
     }
     got

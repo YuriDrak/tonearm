@@ -102,3 +102,128 @@ fn audio_has_priority_over_cover_downloads() {
         "{with:?} vs {without:?}"
     );
 }
+
+/// Progressive streaming: the first bytes are readable as soon as they
+/// arrive, not after a whole 256 KB chunk (the old reader's floor on the
+/// time to first audio: ~1 s at the owner's ~250 KB/s).
+#[test]
+fn first_bytes_are_readable_before_a_chunk_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("audio.flac");
+    let data = bytes(1_000_000);
+    std::fs::write(&f, &data).unwrap();
+    let srv = server(&f);
+    srv.set_rate(200 * 1024);
+    let url = format!("{}/audio.flac", srv.base_url);
+    let first = |chunked: bool| {
+        let t = Instant::now();
+        let mut b = [0u8; 16 * 1024];
+        if chunked {
+            let mut r = Client::default().chunked_stream(&url).unwrap();
+            r.read_exact(&mut b).unwrap();
+        } else {
+            let mut r = Client::default().stream(&url).unwrap();
+            r.read_exact(&mut b).unwrap();
+            assert_eq!(&b[..], &data[..b.len()]);
+        }
+        t.elapsed()
+    };
+    let progressive = first(false);
+    // Let the server finish the old reader's in-flight body first.
+    std::thread::sleep(Duration::from_millis(200));
+    let chunked = first(true);
+    eprintln!("first 16 KB: progressive {progressive:?}, chunked {chunked:?}");
+    assert!(progressive < Duration::from_millis(400), "{progressive:?}");
+    assert!(chunked > Duration::from_millis(1_000), "{chunked:?}");
+}
+
+/// A seek far ahead starts a new range request at that offset at once
+/// (rather than waiting for the sequential download to get there).
+#[test]
+fn far_seeks_restart_the_download_at_the_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("audio.flac");
+    let data = bytes(3_000_000);
+    std::fs::write(&f, &data).unwrap();
+    let srv = server(&f);
+    srv.set_rate(300 * 1024);
+    let url = format!("{}/audio.flac", srv.base_url);
+    let mut r = Client::default().stream(&url).unwrap();
+    assert_eq!(r.len(), Some(3_000_000));
+    let mut b = [0u8; 4096];
+    r.read_exact(&mut b).unwrap();
+    for at in [2_500_000u64, 900_000, 10, 2_999_000, 1_500_000] {
+        let t = Instant::now();
+        r.seek(SeekFrom::Start(at)).unwrap();
+        let n = r.read(&mut b).unwrap();
+        assert!(n > 0);
+        assert_eq!(&b[..n], &data[at as usize..at as usize + n], "at {at}");
+        // Sequential download to 2.5 MB would take 8 s at this rate.
+        assert!(
+            t.elapsed() < Duration::from_millis(1_500),
+            "at {at}: {:?}",
+            t.elapsed()
+        );
+    }
+    // Reading on from a seek is contiguous across the download's pieces.
+    r.seek(SeekFrom::Start(1_000_001)).unwrap();
+    let mut v = vec![0u8; 200_000];
+    r.read_exact(&mut v).unwrap();
+    assert_eq!(v, data[1_000_001..1_200_001]);
+}
+
+/// Without range support (and here without a length either: a chunked
+/// body, like a transcoded stream) the body is read sequentially; seeks
+/// still work (back: a new body skipped forward) and the content is right.
+#[test]
+fn servers_without_ranges_still_play_and_seek() {
+    let data = bytes(700_000);
+    let body = data.clone();
+    let srv = HttpFake::start(move |_, _, _, _, _| Reply::Bytes(body.clone(), "audio/mpeg"));
+    let url = format!("{}/stream.mp3", srv.base_url);
+    let mut r = Client::default().stream(&url).unwrap();
+    let mut all = Vec::new();
+    r.read_to_end(&mut all).unwrap();
+    assert_eq!(all, data);
+    for at in [600_000u64, 100, 300_000] {
+        r.seek(SeekFrom::Start(at)).unwrap();
+        let mut b = [0u8; 1000];
+        r.read_exact(&mut b).unwrap();
+        assert_eq!(&b[..], &data[at as usize..at as usize + 1000], "at {at}");
+    }
+}
+
+/// 200 random seeks with small reads on a slow link: every read returns the
+/// right bytes and the whole burst finishes (no deadlock waiting for bytes a
+/// cancelled request will never deliver).
+#[test]
+fn a_burst_of_seeks_never_deadlocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("audio.flac");
+    let data = bytes(4_000_000);
+    std::fs::write(&f, &data).unwrap();
+    let srv = server(&f);
+    srv.set_rate(2 * 1024 * 1024);
+    let url = format!("{}/audio.flac", srv.base_url);
+    let mut r = Client::default().stream(&url).unwrap();
+    let mut x = 12345u64;
+    let t = Instant::now();
+    for i in 0..200 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let at = x % 3_990_000;
+        r.seek(SeekFrom::Start(at)).unwrap();
+        // Most seeks are abandoned at once (a drag); some read a little.
+        if i % 4 == 0 {
+            let mut b = [0u8; 2048];
+            r.read_exact(&mut b).unwrap();
+            assert_eq!(
+                &b[..],
+                &data[at as usize..at as usize + 2048],
+                "seek {i} at {at}"
+            );
+        }
+    }
+    assert!(t.elapsed() < Duration::from_secs(30), "{:?}", t.elapsed());
+}

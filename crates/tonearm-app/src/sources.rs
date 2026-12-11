@@ -13,7 +13,7 @@ use tonearm_playback::MediaOpener;
 use tonearm_playback::symphonia::core::io::MediaSource;
 use tonearm_sources::CancelFlag;
 use tonearm_sources::audiobookshelf::{self, AbsConfig, AbsError};
-use tonearm_sources::http::{Client, RangeReader};
+use tonearm_sources::http::{Client, StreamReader};
 use tonearm_sources::jellyfin::{self, Flavor, JellyfinConfig, JellyfinError};
 use tonearm_sources::kodi::{self, KodiConfig, KodiError};
 use tonearm_sources::plex::{self, PlexConfig, PlexError};
@@ -403,7 +403,7 @@ pub struct AppOpener {
 
 /// A range reader as a symphonia source. The mutex only provides `Sync`;
 /// the decoder thread is the sole user.
-struct HttpMedia(Mutex<RangeReader>);
+struct HttpMedia(Mutex<StreamReader>);
 
 impl Read for HttpMedia {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {

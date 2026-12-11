@@ -435,6 +435,16 @@ impl Chain {
     pub fn latency(&self) -> usize {
         self.procs[self.active].latency()
     }
+
+    /// Clears filter memories, dynamics and limiter look-ahead (a seek: the
+    /// old audio must not ring into the new position). Finishes a pending
+    /// crossfade. Real-time safe: no allocation.
+    pub fn reset_state(&mut self) {
+        self.xfade_left = 0;
+        if let Some(p) = &self.plan {
+            self.procs[self.active].configure(p, true);
+        }
+    }
 }
 
 /// Control side.

@@ -142,6 +142,11 @@ pub(crate) enum RenderNote {
     },
     Paused,
     Idle,
+    /// A seek ended a crossfade: the next voice in `slot` was dropped and
+    /// must be prepared again.
+    Abandoned {
+        slot: usize,
+    },
 }
 
 /// Position published for the controller/UI.
@@ -357,6 +362,11 @@ pub(crate) struct Render {
     deferred: [Option<RenderCmd>; DEFERRED],
     deferred_len: usize,
     deferring: bool,
+    /// After a seek: `(key, track frame)` published until the device reaches
+    /// `hold_until` (ring frame index), so stale audio never shows as the
+    /// new position.
+    hold: Option<(u64, u64)>,
+    hold_until: u64,
 }
 
 impl Render {
@@ -408,6 +418,8 @@ impl Render {
             deferred: [None; DEFERRED],
             deferred_len: 0,
             deferring: false,
+            hold: None,
+            hold_until: 0,
         }
     }
 
@@ -570,6 +582,7 @@ impl Render {
                 }
                 self.voices[other].disarm();
                 self.previous = None;
+                self.hold = None;
                 let tr = self.tr.transport;
                 let v = &mut self.voices[slot];
                 v.reset(key, generation, start_frame);
@@ -608,11 +621,26 @@ impl Render {
                 generation,
                 start_frame,
             } => {
+                let other = 1 - slot;
+                if Some(slot) != self.current
+                    && Some(other) == self.current
+                    && self.voices[slot].armed
+                    && self.voices[slot].started
+                {
+                    // Seek during a crossfade into the incoming track (the one
+                    // the app already shows): the outgoing one ends here.
+                    self.end_current(EndReason::Finished);
+                    self.current = Some(slot);
+                }
                 if Some(slot) == self.current {
                     self.previous = None;
                     self.drop_tempo();
                     self.skip.reset();
+                    self.dsp.reset_state();
                     self.output.expecting.store(false, Ordering::Relaxed);
+                    // Everything already in the ring is stale: the device fades
+                    // it out over a few ms and drops the rest.
+                    self.output.flush_to.store(self.produced, Ordering::Relaxed);
                     let tr = self.tr.transport;
                     let v = &mut self.voices[slot];
                     let (key, rendered, announced) = (v.key, v.rendered, v.announced);
@@ -621,8 +649,17 @@ impl Render {
                     v.announced = announced;
                     v.started = true;
                     v.env = (tr > 0).then(|| Envelope::new(Curve::Linear, true, tr));
-                    // A crossfade in progress is abandoned; the controller re-prepares the next item.
-                    self.voices[1 - slot].disarm();
+                    self.hold = Some((key, start_frame));
+                    self.hold_until = self.produced;
+                    if self.voices[other].started {
+                        // A crossfade into the next item was under way: drop it;
+                        // the controller prepares it again.
+                        self.voices[other].disarm();
+                        self.note(RenderNote::Abandoned { slot: other });
+                    }
+                    if self.transport == Transport::Pausing {
+                        self.paused();
+                    }
                 }
             }
             RenderCmd::Play => {
@@ -672,10 +709,10 @@ impl Render {
                 return true;
             }
         }
-        let cuts = matches!(
-            cmd,
-            RenderCmd::Activate { .. } | RenderCmd::Seek { .. } | RenderCmd::Stop
-        );
+        // A seek is not deferred: the output fades the stale audio itself
+        // (`OutputShared::flush_to`), which is quicker and fades exactly what
+        // is audible.
+        let cuts = matches!(cmd, RenderCmd::Activate { .. } | RenderCmd::Stop);
         if cuts
             && self.transport == Transport::Playing
             && self.current.is_some()
@@ -760,6 +797,8 @@ impl Render {
             if !self.producing() && self.tempo.available() == 0 {
                 // Plans still arrive while idle (the chain polls on every call).
                 self.dsp.process(&mut [], CHANNELS);
+                // A seek while paused moves the position too.
+                self.publish();
                 std::thread::park_timeout(Duration::from_millis(2));
                 continue;
             }
@@ -807,7 +846,16 @@ impl Render {
         }
     }
 
-    fn publish(&self) {
+    fn publish(&mut self) {
+        if let Some((key, frame)) = self.hold {
+            let same_item = self.current.map(|c| self.voices[c].key) == Some(key);
+            if same_item && self.output.heard_frames() < self.hold_until {
+                self.published.key.store(key, Ordering::Relaxed);
+                self.published.frames.store(frame, Ordering::Relaxed);
+                return;
+            }
+            self.hold = None;
+        }
         if let Some(c) = self.current {
             let v = &self.voices[c];
             // Rendered but not yet audible: the output ring, the device's

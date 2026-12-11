@@ -196,6 +196,9 @@ fn navigation_and_transport() {
     cmd(&core, PlayerCommand::Pause);
     let s = wait(&core, "paused", |s| s.playback == Playback::Paused);
     assert_eq!(s.position.rate, 0.0);
+    // The position follows what is audible: the faded tail already in the
+    // output ring still plays, then it stays put.
+    std::thread::sleep(Duration::from_millis(300));
     let a = core.player().position_ms();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(core.player().position_ms(), a, "frozen while paused");
