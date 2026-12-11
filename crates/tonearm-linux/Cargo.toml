@@ -22,3 +22,4 @@ tonearm-core = { path = "../tonearm-core" }
 tonearm-playback = { path = "../tonearm-playback", default-features = false }
 tonearm-testkit = { path = "../tonearm-testkit" }
 tempfile = "3"
+futures-util = { version = "0.3", default-features = false }

@@ -7578,6 +7578,7 @@ dependencies = [
 name = "tonearm-linux"
 version = "0.2.0"
 dependencies = [
+ "futures-util",
  "mpris-server",
  "tempfile",
  "tokio",

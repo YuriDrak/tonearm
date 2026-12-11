@@ -3,6 +3,7 @@
 //! Needs a session bus. Runs only when `TONEARM_DBUS_TESTS=1`, under a private
 //! bus: `TONEARM_DBUS_TESTS=1 dbus-run-session -- cargo test -p tonearm-linux`.
 
+use futures_util::StreamExt;
 use mpris_server::zbus::{Connection, OwnedVariant, Proxy};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -124,8 +125,16 @@ async fn control_and_properties_over_dbus() {
         core.player().snapshot().current.map(|c| c.item.meta.title) == Some("Song 1".into())
     })
     .await;
+    let mut seeked = player.receive_signal("Seeked").await.unwrap();
     player.call_method("Seek", &(2_000_000i64,)).await.unwrap();
     wait("seeked", || core.player().position_ms() >= 2_000).await;
+    // Clients (the KDE applet, playerctl) only re-read the position on Seeked.
+    let msg = tokio::time::timeout(Duration::from_secs(5), seeked.next())
+        .await
+        .expect("Seeked signal")
+        .unwrap();
+    let at: i64 = msg.body().deserialize().unwrap();
+    assert!((1_900_000..2_600_000).contains(&at), "Seeked at {at} us");
     // Position is never signalled; clients read it fresh (no proxy cache).
     let fresh = mpris_server::zbus::proxy::Builder::<Proxy<'_>>::new(&conn)
         .destination(DEST)
