@@ -170,6 +170,8 @@ pub struct Core {
     remote: Mutex<Option<Arc<RemoteService>>>,
     /// The other device being controlled; `None` = this device.
     target: Mutex<Option<Arc<RemoteControl>>>,
+    /// The last command the controlled device refused, until the UI reads it.
+    remote_error: Arc<Mutex<Option<String>>>,
 }
 
 /// This device as seen by others.
@@ -286,6 +288,7 @@ impl Core {
             callback: Mutex::new(None),
             remote: Mutex::new(None),
             target: Mutex::new(None),
+            remote_error: Arc::default(),
         }))
     }
 
@@ -414,7 +417,8 @@ impl Core {
             // Large lists go in chunks (PROTOCOL.md §9, queue.replace).
             Some(t) => {
                 let items = self.app.items_for(&tracks).map_err(failed)?;
-                t.load(items, start as usize, 0, true).map_err(failed)
+                t.load(items, start as usize, 0, true)
+                    .map_err(|e| failed(format!("{}: {}", t.name(), remote_message(&e))))
             }
         }
     }
@@ -449,10 +453,32 @@ impl Core {
         match self.target() {
             None => self.local_command(command),
             Some(t) => {
-                t.send(player_command(command), None);
+                // A refusal (e.g. nothing playable in that device's queue) is
+                // kept for the UI, which shows it (`take_remote_error`).
+                let (slot, cb, name) = (
+                    self.remote_error.clone(),
+                    self.callback.lock().unwrap().clone(),
+                    t.name(),
+                );
+                t.send(
+                    player_command(command),
+                    Some(Box::new(move |r| {
+                        if let Err(e) = r {
+                            *slot.lock().unwrap() = Some(format!("{name}: {}", remote_message(&e)));
+                            if let Some(cb) = cb {
+                                cb.on_player_changed();
+                            }
+                        }
+                    })),
+                );
                 Ok(())
             }
         }
+    }
+
+    /// The last command the controlled device refused, once (then `None`).
+    pub fn take_remote_error(&self) -> Option<String> {
+        self.remote_error.lock().unwrap().take()
     }
 
     /// A command for **this device's own player**, whatever the UI controls.
@@ -809,6 +835,15 @@ impl Core {
         ids.iter()
             .map(|id| self.app.library().get_track(TrackId(*id)).map_err(failed))
             .collect()
+    }
+}
+
+/// The reason a remote command failed, without protocol prefixes.
+fn remote_message(e: &tonearm_app::remote::RemoteServiceError) -> String {
+    use tonearm_app::remote::RemoteServiceError as E;
+    match e {
+        E::Remote(tonearm_remote::RemoteError::Response(b)) => b.message.clone(),
+        other => other.to_string(),
     }
 }
 

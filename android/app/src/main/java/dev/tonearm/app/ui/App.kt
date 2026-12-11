@@ -45,6 +45,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -112,6 +113,10 @@ private fun Shell(app: TonearmApp) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val actions = remember { Actions(core, scope, app.player, report = { m -> scope.launch { snackbar.showSnackbar(m) } }) }
+    DisposableEffect(app.player) {
+        app.player.onError = { m -> scope.launch { snackbar.showSnackbar(m) } }
+        onDispose { app.player.onError = null }
+    }
     val player by app.player.state.collectAsState()
     val online by app.connectivity.online.collectAsState()
     val route by app.output.route.collectAsState()
@@ -238,11 +243,17 @@ private fun Shell(app: TonearmApp) {
                                         alpha = 1f - p * 0.3f
                                     },
                                 ) {
-                                    Content(
-                                        nav, width, lib, actions, libraryVersion, { libraryVersion++ },
-                                        albumGrid, { albumGrid = it; app.prefs.albumGrid = it },
-                                        recent, app, appearance,
-                                    )
+                                    // Lists leave room for the Controlling bar too.
+                                    CompositionLocalProvider(
+                                        dev.tonearm.app.ui.screens.LocalPlayerInset provides
+                                            Space.miniPlayer + if (player.controlling != null) 72.dp else 0.dp,
+                                    ) {
+                                        Content(
+                                            nav, width, lib, actions, libraryVersion, { libraryVersion++ },
+                                            albumGrid, { albumGrid = it; app.prefs.albumGrid = it },
+                                            recent, app, appearance,
+                                        )
+                                    }
                                 }
                             }
                             // Mini player floats over content, above the bar; while
@@ -260,7 +271,11 @@ private fun Shell(app: TonearmApp) {
                                     )
                                 }
                             }
-                            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = Space.miniPlayer))
+                            SnackbarHost(
+                                snackbar,
+                                Modifier.align(Alignment.BottomCenter)
+                                    .padding(bottom = Space.miniPlayer + if (player.controlling != null) 72.dp else 0.dp),
+                            )
                         }
                         if (useBar) {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {

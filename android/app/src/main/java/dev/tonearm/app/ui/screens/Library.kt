@@ -133,8 +133,15 @@ private fun DetailBack(cb: LibraryCallbacks) {
     }
 }
 
-/** Bottom padding so the last row clears the mini player. */
-val ListEnd = PaddingValues(bottom = Space.miniPlayer + Space.lg)
+/**
+ * Room reserved under lists for what floats over them: the mini player, and
+ * the Controlling bar while another device is controlled (set by the shell).
+ */
+val LocalPlayerInset = androidx.compose.runtime.compositionLocalOf { Space.miniPlayer }
+
+/** Bottom padding so the last row clears the mini player (and the Controlling bar). */
+val ListEnd: PaddingValues
+    @androidx.compose.runtime.Composable get() = PaddingValues(bottom = LocalPlayerInset.current + Space.lg)
 
 /** Shows a [Load]: skeleton, error with retry, or the content. */
 @Composable
@@ -481,7 +488,7 @@ private fun AlbumList(list: List<AlbumItem>, grid: Boolean, cb: LibraryCallbacks
     if (grid) {
         LazyVerticalGrid(
             GridCells.Adaptive(120.dp), Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = Space.sm, end = Space.sm, bottom = Space.miniPlayer + Space.lg),
+            contentPadding = PaddingValues(start = Space.sm, end = Space.sm, bottom = LocalPlayerInset.current + Space.lg),
         ) {
             items(list, key = { it.id }) { a -> AlbumTile(a.id, a.title, a.artist, { cb.openAlbum(a.id) }) }
         }

@@ -44,7 +44,7 @@ fun <T> rememberLoad(vararg keys: Any?, block: suspend () -> T): Loaded<T> {
     val state by produceState<Load<T>>(Load.Loading, *keys, attempt) {
         if (value is Load.Failed) value = Load.Loading
         value = withContext(Dispatchers.IO) {
-            runCatching { block() }.fold({ Load.Ready(it) }, { Load.Failed(it.message ?: it.toString()) })
+            runCatching { block() }.fold({ Load.Ready(it) }, { Load.Failed(it.userMessage()) })
         }
     }
     return Loaded(state) { attempt++ }
@@ -81,11 +81,17 @@ class PlayerModel(private val core: Core) {
     private val _state = MutableStateFlow(PlayerUi.Empty)
     val state: StateFlow<PlayerUi> = _state
 
+    /** Shows a message (set by the UI shell: the snackbar). */
+    var onError: ((String) -> Unit)? = null
+
     suspend fun refresh() {
-        val ui = withContext(Dispatchers.IO) {
-            runCatching { PlayerUi(core.nowPlaying(), core.queue(), core.controlling()) }.getOrNull()
+        val (ui, error) = withContext(Dispatchers.IO) {
+            runCatching { PlayerUi(core.nowPlaying(), core.queue(), core.controlling()) }.getOrNull() to
+                runCatching { core.takeRemoteError() }.getOrNull()
         }
         if (ui != null) _state.value = ui
+        // A command the controlled device refused (e.g. nothing playable there).
+        error?.let { onError?.invoke(it) }
     }
 }
 
@@ -127,7 +133,7 @@ class Actions(
     fun run(failure: String, block: suspend Core.() -> Unit) {
         scope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { core.block() } }
-            r.onFailure { report("$failure: ${it.message ?: it}") }
+            r.onFailure { report("$failure: ${it.userMessage()}") }
             player.refresh()
         }
     }
@@ -136,10 +142,19 @@ class Actions(
         scope.launch {
             withContext(Dispatchers.IO) { runCatching { core.block() } }
                 .onSuccess(then)
-                .onFailure { report("$failure: ${it.message ?: it}"); failed() }
+                .onFailure { report("$failure: ${it.userMessage()}"); failed() }
             player.refresh()
         }
     }
 
     fun say(message: String) = report(message)
 }
+
+/** The text to show for a failure: the core's reason, not the binding's field dump. */
+fun Throwable.userMessage(): String = when (this) {
+    is uniffi.tonearm_ffi.CoreException.Failed -> reason
+    is uniffi.tonearm_ffi.CoreException.Auth -> reason
+    is uniffi.tonearm_ffi.CoreException.Unreachable -> reason
+    else -> message ?: toString()
+}
+
