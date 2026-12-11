@@ -164,6 +164,12 @@ pub struct Stats {
     pub frames_out: u64,
     /// Times the output reopened its device (e.g. headphones connected).
     pub output_reconnects: u64,
+    /// Underruns the device reported itself (recovered by the backend).
+    pub device_xruns: u64,
+    /// Times the device was caught consuming faster than real time.
+    pub clock_faults: u64,
+    /// Frames handed to the device but not yet audible.
+    pub latency_frames: u64,
 }
 
 /// A running playback engine.
@@ -435,6 +441,9 @@ impl Engine {
             underruns: self.output_shared.underruns.load(Ordering::Relaxed),
             frames_out: self.output_shared.frames_out.load(Ordering::Relaxed),
             output_reconnects: self.output_shared.reconnects.load(Ordering::Relaxed),
+            device_xruns: self.output_shared.device_xruns.load(Ordering::Relaxed),
+            clock_faults: self.output_shared.clock_faults.load(Ordering::Relaxed),
+            latency_frames: self.output_shared.latency_frames.load(Ordering::Relaxed),
         }
     }
 

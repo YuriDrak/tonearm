@@ -488,7 +488,7 @@ impl Render {
 
     /// Releases the notes whose audio the device has reached.
     fn flush_notes(&mut self) {
-        let heard = self.output.frames_out.load(Ordering::Relaxed);
+        let heard = self.output.heard_frames();
         let failed = self.output.failed.load(Ordering::Relaxed);
         while self.pending_len > 0
             && (failed || self.out_frame(self.pending[self.pending_head].0) <= heard)
@@ -810,8 +810,11 @@ impl Render {
     fn publish(&self) {
         if let Some(c) = self.current {
             let v = &self.voices[c];
+            // Rendered but not yet audible: the output ring, the device's
+            // own buffer and latency, speed/pitch and the DSP look-ahead.
             let ring = ((self.out_capacity - self.out.slots()) / CHANNELS) as f64;
-            let buffered = ((ring + self.tempo.buffered_out() + self.dsp.latency() as f64)
+            let device = self.output.unheard_frames() as f64;
+            let buffered = ((ring + device + self.tempo.buffered_out() + self.dsp.latency() as f64)
                 * self.tempo.speed()) as u64;
             let (key, frames) = match self.previous {
                 // Still hearing the tail of the previous track.

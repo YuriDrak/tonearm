@@ -442,3 +442,101 @@ fn stop_and_reload_while_playing() {
     assert!(e.position().is_none());
     e.shutdown();
 }
+
+/// A stereo WAV whose left channel encodes each frame's index
+/// (`k mod 30000`, exact in 16 bits), so a recording tells which source
+/// frame was being heard at any moment.
+fn index_wav(dir: &Path, rate: u32, secs: f64) -> PathBuf {
+    let n = (f64::from(rate) * secs) as usize;
+    let mut v = Vec::with_capacity(n * 2);
+    for k in 0..n {
+        v.push((k % 30_000) as i16);
+        v.push(0);
+    }
+    let p = dir.join("index.wav");
+    tonearm_testkit::write_wav_samples(&p, rate, 2, &v).unwrap();
+    p
+}
+
+/// Bug 2 regression: the reported position must be what is audible (±50 ms)
+/// and advance with the wall clock, never faster. The capture plays like a
+/// device (fixed periods on a real-time clock, half a period of latency).
+#[test]
+fn position_is_what_is_audible_and_runs_in_real_time() {
+    let rate = 48_000;
+    let dir = tempfile::tempdir().unwrap();
+    let p = index_wav(dir.path(), rate, 3.0);
+    let period = 1024;
+    let (e, rx, rec) = start(CaptureMode::Realtime { period }, rate, no_fades());
+    e.load(PlayItem::file(1, &p), 0, true);
+    until(&rx, Duration::from_secs(5), |e| {
+        matches!(e, Event::TrackStarted { .. })
+    });
+    let t0 = Instant::now();
+    let p0 = e.position().unwrap().1;
+    let mut worst_audible = 0f64;
+    let mut worst_clock = 0f64;
+    let mut prev_k = 0i64;
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(50));
+        let (_, pos) = e.position().unwrap();
+        let wall = t0.elapsed().as_secs_f64() * 1000.0;
+        let r = rec.lock().unwrap();
+        let frames = r.len() / 2;
+        // The frame being heard now: half a period behind the end of the
+        // recording (the capture's simulated device latency).
+        let heard = frames.saturating_sub(period / 2);
+        let enc = (r[heard * 2] * 32_768.0).round() as i64;
+        drop(r);
+        // Unwrap the mod-30000 index.
+        let mut k = prev_k - prev_k.rem_euclid(30_000) + enc;
+        if k < prev_k - 15_000 {
+            k += 30_000;
+        }
+        prev_k = k;
+        let audible_ms = k as f64 * 1000.0 / f64::from(rate);
+        worst_audible = worst_audible.max((pos as f64 - audible_ms).abs());
+        worst_clock = worst_clock.max((pos as f64 - p0 as f64 - wall).abs());
+    }
+    e.shutdown();
+    assert!(
+        worst_audible <= 50.0,
+        "position vs audible: off by {worst_audible:.1} ms"
+    );
+    assert!(
+        worst_clock <= 50.0,
+        "position vs wall clock: off by {worst_clock:.1} ms"
+    );
+}
+
+/// The same with the engine resampling (44.1 kHz file, 48 kHz device) and
+/// speed/pitch engaged: the clock runs at speed × real time.
+#[test]
+fn position_rate_follows_speed_when_resampling() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Audio::secs(4.0);
+    let p = fixture(dir.path(), "a.flac", &a);
+    for speed in [1.0f32, 1.5] {
+        let out = CaptureOutput::new(48_000, CaptureMode::Realtime { period: 512 });
+        let cfg = EngineConfig {
+            transitions: no_fades(),
+            speed,
+            ..EngineConfig::default()
+        };
+        let (e, rx) = Engine::start(Box::new(out), Arc::new(FileOpener), cfg).unwrap();
+        e.load(PlayItem::file(1, &p), 0, true);
+        until(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::TrackStarted { .. })
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let (t0, p0) = (Instant::now(), e.position().unwrap().1);
+        std::thread::sleep(Duration::from_millis(1500));
+        let (t1, p1) = (Instant::now(), e.position().unwrap().1);
+        e.shutdown();
+        let rate = (p1 - p0) as f64 / (t1 - t0).as_millis() as f64;
+        assert!(
+            (rate - f64::from(speed)).abs() < 0.04,
+            "speed {speed}: position advanced at {rate:.3}× real time"
+        );
+    }
+}

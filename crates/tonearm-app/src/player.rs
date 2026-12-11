@@ -145,10 +145,14 @@ impl Player {
             Some(s) => StdRng::seed_from_u64(s),
             None => StdRng::from_entropy(),
         };
+        let state = PlayerState {
+            speed: f64::from(opts.engine.speed.clamp(0.5, 3.0)),
+            ..PlayerState::default()
+        };
         let mut inner = Inner {
             engine: Some(engine),
             queue: PlayQueue::new(opts.uid_prefix.clone()),
-            state: PlayerState::default(),
+            state,
             db,
             resolver,
             rng,
@@ -238,8 +242,18 @@ impl Player {
     }
 
     pub fn set_tempo(&self, speed: f32, pitch_semitones: f32) {
-        if let Some(e) = &self.lock().engine {
+        let mut g = self.lock();
+        if let Some(e) = &g.engine {
             e.set_tempo(speed, pitch_semitones);
+        }
+        // The anchor advances at the playback speed (MPRIS Rate, remote
+        // position): re-anchor at the current position with the new rate.
+        let speed = f64::from(speed.clamp(0.5, 3.0));
+        if g.state.speed != speed {
+            g.state.speed = speed;
+            let ms = g.position_ms();
+            g.anchor(ms);
+            g.emit_state(&["speed", "position"]);
         }
     }
 

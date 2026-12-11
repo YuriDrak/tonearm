@@ -469,3 +469,21 @@ fn shuffle_and_queue_edits_through_the_player() {
     assert!(core.player().command(PlayerCommand::Play).is_err());
     core.shutdown();
 }
+
+/// The position anchor (MPRIS Rate, remote `PlayerState.position`) advances
+/// at the playback speed; it used to stay at 1.0 whatever the speed.
+#[test]
+fn position_anchor_follows_the_playback_speed() {
+    let f = fixture(&[3.0]);
+    let (core, _) = open(&f, CaptureMode::Realtime { period: 512 });
+    let tracks = scan(&core, &f);
+    core.play_tracks(&tracks, 0).unwrap();
+    wait(&core, "playing", |s| s.playback == Playback::Playing);
+    assert_eq!(core.player().snapshot().position.rate, 1.0);
+    let v = core.player().snapshot().version;
+    core.player().set_tempo(1.5, 0.0);
+    let s = wait(&core, "re-anchored", |s| s.version > v);
+    assert_eq!(s.speed, 1.5);
+    assert_eq!(s.position.rate, 1.5);
+    core.shutdown();
+}

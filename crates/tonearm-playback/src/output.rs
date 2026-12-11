@@ -28,6 +28,17 @@ pub struct OutputShared {
     pub(crate) failed: AtomicBool,
     /// Times the output reopened its device after a failure.
     pub(crate) reconnects: AtomicU64,
+    /// Frames the backend has taken from the ring but not yet played (its
+    /// own buffer plus the device latency), so the published position is
+    /// what is audible, not what was handed over.
+    pub(crate) latency_frames: AtomicU64,
+    /// Silent frames the device pulled since the last real one: they push
+    /// the last real frames through the device's latency.
+    pub(crate) silence_run: AtomicU64,
+    /// Underruns reported by the device itself (cpal `Xrun`).
+    pub(crate) device_xruns: AtomicU64,
+    /// Times the device clock was caught running faster than real time.
+    pub(crate) clock_faults: AtomicU64,
 }
 
 impl Default for OutputShared {
@@ -39,6 +50,10 @@ impl Default for OutputShared {
             expecting: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             reconnects: AtomicU64::new(0),
+            latency_frames: AtomicU64::new(0),
+            silence_run: AtomicU64::new(0),
+            device_xruns: AtomicU64::new(0),
+            clock_faults: AtomicU64::new(0),
         }
     }
 }
@@ -50,6 +65,74 @@ impl OutputShared {
     }
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume_bits.load(Ordering::Relaxed))
+    }
+    /// Reported by a backend: frames handed over but not yet audible.
+    pub fn set_latency_frames(&self, frames: u64) {
+        self.latency_frames.store(frames, Ordering::Relaxed);
+    }
+    /// Real frames handed over but not yet audible: the device latency,
+    /// less the silence pulled after them (which pushes them out).
+    pub fn unheard_frames(&self) -> u64 {
+        self.latency_frames
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.silence_run.load(Ordering::Relaxed))
+    }
+    /// Frames the device has actually played.
+    pub fn heard_frames(&self) -> u64 {
+        self.frames_out
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.unheard_frames())
+    }
+}
+
+/// Checks that a device consumes frames no faster than its nominal rate.
+///
+/// A working device pulls at most `rate` frames per second; one that pulls
+/// faster is not playing (a free-running or mis-rated stream: the position
+/// races ahead and nothing is heard). Fed from a non-real-time thread.
+#[derive(Debug, Clone)]
+pub struct ClockWatch {
+    rate: f64,
+    window: Duration,
+    start: Option<(std::time::Instant, u64)>,
+    /// Consumption ratio of the last complete window (1.0 = real time).
+    pub last_ratio: Option<f64>,
+}
+
+impl ClockWatch {
+    /// Ratio above which the clock counts as broken: a window may hold one
+    /// device period more than its share, so allow generous jitter.
+    pub const LIMIT: f64 = 1.25;
+
+    pub fn new(rate: u32, window: Duration) -> Self {
+        ClockWatch {
+            rate: f64::from(rate),
+            window,
+            start: None,
+            last_ratio: None,
+        }
+    }
+
+    /// Feeds the frame counter at `now`. Returns true when a full window
+    /// was consumed faster than [`ClockWatch::LIMIT`] × real time.
+    pub fn check(&mut self, now: std::time::Instant, frames: u64) -> bool {
+        let Some((t0, f0)) = self.start else {
+            self.start = Some((now, frames));
+            return false;
+        };
+        let dt = now.duration_since(t0);
+        if dt < self.window {
+            return false;
+        }
+        self.start = Some((now, frames));
+        let ratio = frames.saturating_sub(f0) as f64 / (dt.as_secs_f64() * self.rate);
+        self.last_ratio = Some(ratio);
+        ratio > Self::LIMIT
+    }
+
+    /// Starts a new window (after a reconnect).
+    pub fn restart(&mut self) {
+        self.start = None;
     }
 }
 
@@ -98,6 +181,18 @@ pub fn fill(
         }
     }
     shared.frames_out.fetch_add(got as u64, Ordering::Relaxed);
+    if got == frames {
+        shared.silence_run.store(0, Ordering::Relaxed);
+    } else if got > 0 {
+        // Real frames first, then padding: the run restarts after them.
+        shared
+            .silence_run
+            .store((frames - got) as u64, Ordering::Relaxed);
+    } else {
+        shared
+            .silence_run
+            .fetch_add(frames as u64, Ordering::Relaxed);
+    }
     if got < frames && shared.expecting.load(Ordering::Relaxed) {
         shared.underruns.fetch_add(1, Ordering::Relaxed);
     }
@@ -174,6 +269,10 @@ impl Output for CaptureOutput {
                         CaptureMode::Realtime { period } => period,
                     };
                     let mut buf = vec![0f32; period * CHANNELS];
+                    if let CaptureMode::Realtime { .. } = mode {
+                        // Like a device: a pulled period plays out over the next tick.
+                        shared.set_latency_frames(period as u64 / 2);
+                    }
                     let tick = Duration::from_secs_f64(period as f64 / f64::from(rate));
                     let mut next = std::time::Instant::now();
                     while !stop.load(Ordering::Relaxed) {
@@ -253,6 +352,7 @@ impl Output for NullOutput {
                     const PERIOD: usize = 1024;
                     let mut st = FillState::new(rate);
                     let mut buf = vec![0f32; PERIOD * CHANNELS];
+                    shared.set_latency_frames(PERIOD as u64 / 2);
                     let tick = Duration::from_secs_f64(PERIOD as f64 / f64::from(rate));
                     let mut next = std::time::Instant::now();
                     while !stop.load(Ordering::Relaxed) {
@@ -408,7 +508,15 @@ mod device {
         device
             .build_output_stream::<T, _, _>(
                 config,
-                move |data: &mut [T], _| {
+                move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                    // Unheard after this callback: the device latency up to
+                    // the first frame of this buffer, plus on average half
+                    // the buffer (two atomics; no allocation or locking).
+                    let ts = info.timestamp();
+                    let lat = ts.playback.duration_since(ts.callback);
+                    let frames_here = (data.len() / channels.max(1)) as u64;
+                    let lat_frames = (lat.as_secs_f64() * f64::from(rate)) as u64 + frames_here / 2;
+                    shared.latency_frames.store(lat_frames, Ordering::Relaxed);
                     // The ring is only contended while the output reconnects.
                     let Ok(mut ring) = ring.try_lock() else {
                         data.iter_mut().for_each(|s| *s = T::from_f32(0.0));
@@ -442,9 +550,16 @@ mod device {
                         done += n;
                     }
                 },
-                move |e| {
-                    tracing::warn!(error = %e, "output stream error");
-                    err_shared.failed.store(true, Ordering::Relaxed);
+                // Called from the audio thread: atomics only, the output
+                // thread logs. An xrun is a glitch the backend recovers from
+                // and a reroute keeps the stream running: neither is a reason
+                // to rebuild the stream (which costs a ~300 ms gap).
+                move |e: cpal::Error| match e.kind() {
+                    cpal::ErrorKind::Xrun => {
+                        err_shared.device_xruns.fetch_add(1, Ordering::Relaxed);
+                    }
+                    cpal::ErrorKind::DeviceChanged => {}
+                    _ => err_shared.failed.store(true, Ordering::Relaxed),
                 },
                 None,
             )
@@ -461,7 +576,15 @@ mod device {
         let (device, config) = default_device()?;
         let channels = usize::from(config.channels()).max(1);
         let (r, s) = (ring.clone(), shared.clone());
-        let stream = match pick_format(config.sample_format(), format) {
+        let sample_format = pick_format(config.sample_format(), format);
+        tracing::info!(
+            rate,
+            device_default_rate = config.sample_rate(),
+            channels,
+            format = ?sample_format,
+            "opening audio output"
+        );
+        let stream = match sample_format {
             SampleFormat::F32 => build::<f32>(&device, channels, rate, r, s, None)?,
             SampleFormat::I16 => build::<i16>(&device, channels, rate, r, s, Some(16))?,
             SampleFormat::I32 => build::<i32>(&device, channels, rate, r, s, None)?,
@@ -538,11 +661,33 @@ mod device {
                         }
                     };
                     let mut retry = Duration::from_millis(100);
+                    let mut watch = ClockWatch::new(rate, Duration::from_secs(3));
+                    let mut xruns = 0u64;
+                    let mut last_xrun_log = std::time::Instant::now();
                     while !stop.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_millis(100));
+                        let now = std::time::Instant::now();
+                        let x = shared.device_xruns.load(Ordering::Relaxed);
+                        if x != xruns && now.duration_since(last_xrun_log) >= Duration::from_secs(5)
+                        {
+                            tracing::warn!(total = x, "audio device underruns");
+                            xruns = x;
+                            last_xrun_log = now;
+                        }
+                        if watch.check(now, shared.frames_out.load(Ordering::Relaxed)) {
+                            // Faster than real time: nothing is being played.
+                            tracing::warn!(
+                                ratio = watch.last_ratio,
+                                rate,
+                                "audio device consumes faster than real time; reopening"
+                            );
+                            shared.clock_faults.fetch_add(1, Ordering::Relaxed);
+                            shared.failed.store(true, Ordering::Relaxed);
+                        }
                         if !shared.failed.load(Ordering::Relaxed) {
                             continue;
                         }
+                        tracing::warn!("audio output failed; reconnecting");
                         // Reconnect to whatever the default output is now.
                         drop(stream.take());
                         std::thread::sleep(retry);
@@ -551,6 +696,7 @@ mod device {
                                 tracing::info!(device = %name, "audio output reconnected");
                                 shared.failed.store(false, Ordering::Relaxed);
                                 shared.reconnects.fetch_add(1, Ordering::Relaxed);
+                                watch.restart();
                                 stream = Some(s);
                                 retry = Duration::from_millis(100);
                             }
@@ -582,5 +728,53 @@ mod device {
                 let _ = t.join();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn clock_watch_flags_a_device_running_faster_than_real_time() {
+        let t0 = Instant::now();
+        let s = |ms: u64| t0 + Duration::from_millis(ms);
+        // Real time with period jitter: never flagged.
+        let mut w = ClockWatch::new(48_000, Duration::from_secs(3));
+        let mut frames = 0u64;
+        for step in 0..=100u64 {
+            assert!(!w.check(s(step * 100), frames), "real time flagged");
+            frames += 4_800 + if step % 2 == 0 { 1_024 } else { 0 } - 512;
+        }
+        // Paused (no frames): not flagged either.
+        assert!(!w.check(s(20_000), frames));
+        assert!(!w.check(s(24_000), frames));
+        // Twice real time: flagged at the end of a window.
+        let mut w = ClockWatch::new(48_000, Duration::from_secs(3));
+        let mut frames = 0u64;
+        let mut flagged = false;
+        for step in 0..=40u64 {
+            flagged |= w.check(s(step * 100), frames);
+            frames += 9_600;
+        }
+        assert!(flagged);
+        assert!(w.last_ratio.unwrap() > 1.9);
+    }
+
+    #[test]
+    fn heard_frames_subtract_the_device_latency() {
+        let sh = OutputShared::default();
+        sh.frames_out.store(10_000, Ordering::Relaxed);
+        sh.set_latency_frames(1_500);
+        assert_eq!(sh.heard_frames(), 8_500);
+        // Silence pulled after the last real frame pushes it out.
+        sh.silence_run.store(1_000, Ordering::Relaxed);
+        assert_eq!(sh.heard_frames(), 9_500);
+        sh.silence_run.store(4_000, Ordering::Relaxed);
+        assert_eq!(sh.heard_frames(), 10_000);
+        sh.silence_run.store(0, Ordering::Relaxed);
+        sh.set_latency_frames(20_000);
+        assert_eq!(sh.heard_frames(), 0);
     }
 }

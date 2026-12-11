@@ -85,13 +85,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let s = core.player().snapshot();
         let st = core.player().stats();
         println!(
-            "{:>6} ms  {:?} {:?} pos {} ms  out frames {} underruns {} reconnects {}",
+            "{:>6} ms  {:?} {:?} pos {} ms  out frames {} latency {} underruns {} xruns {} clock faults {} reconnects {}",
             t0.elapsed().as_millis(),
             s.playback,
             s.current.as_ref().map(|c| c.item.meta.title.clone()),
             core.player().position_ms(),
             st.as_ref().map_or(0, |x| x.frames_out),
+            st.as_ref().map_or(0, |x| x.latency_frames),
             st.as_ref().map_or(0, |x| x.underruns),
+            st.as_ref().map_or(0, |x| x.device_xruns),
+            st.as_ref().map_or(0, |x| x.clock_faults),
             st.as_ref().map_or(0, |x| x.output_reconnects),
         );
         std::thread::sleep(Duration::from_millis(250));
