@@ -141,7 +141,12 @@ pub(crate) enum RenderNote {
         key: u64,
     },
     Paused,
-    Idle,
+    /// Nothing is playing any more. `activations` counts the `Activate`
+    /// commands handled before: the note is delayed until the end is
+    /// audible, and a load sent meanwhile makes it stale.
+    Idle {
+        activations: u64,
+    },
     /// A seek ended a crossfade: the next voice in `slot` was dropped and
     /// must be prepared again.
     Abandoned {
@@ -345,6 +350,8 @@ pub(crate) struct Render {
     /// The voice that ended at the last transition: `(key, frames played)`.
     /// Its tail may still be in the output ring, which `publish` accounts for.
     previous: Option<(u64, u64)>,
+    /// `Activate` commands handled (see [`RenderNote::Idle`]).
+    activations: u64,
     dsp: Chain,
     tempo: Tempo,
     tempo_shared: Arc<TempoShared>,
@@ -401,10 +408,11 @@ impl Render {
             block: [0.0; BLOCK * CHANNELS],
             produced: 0,
             cursor: 0,
-            pending: [(0, RenderNote::Idle); PENDING],
+            pending: [(0, RenderNote::Paused); PENDING],
             pending_head: 0,
             pending_len: 0,
             previous: None,
+            activations: 0,
             dsp,
             tempo: Tempo::new(rate, CHANNELS),
             tempo_shared,
@@ -574,6 +582,7 @@ impl Render {
                 play,
                 gain,
             } => {
+                self.activations += 1;
                 self.drop_tempo();
                 self.skip.reset();
                 let other = 1 - slot;
@@ -982,7 +991,9 @@ impl Render {
                     self.current = None;
                     self.transport = Transport::Stopped;
                     self.output.expecting.store(false, Ordering::Relaxed);
-                    self.note(RenderNote::Idle);
+                    self.note(RenderNote::Idle {
+                        activations: self.activations,
+                    });
                     break;
                 }
             }

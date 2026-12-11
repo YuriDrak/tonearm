@@ -302,6 +302,9 @@ fn remote_seek_and_skip_leave_the_controllers_queue_alone() {
     for t in skips {
         t.join().unwrap();
     }
+    // Two skips right after a seek burst: the engine's start note for the
+    // track before them can be handled after the first skip, which used to
+    // move the queue back so both skips landed on the same song.
     wait("two skips from two threads", || {
         title(&pc.player().snapshot()).as_deref() == Some("Song 3")
     });

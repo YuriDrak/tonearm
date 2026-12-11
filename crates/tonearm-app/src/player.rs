@@ -80,7 +80,26 @@ struct KeyInfo {
     start_ms: u64,
 }
 
+/// Commands that change what plays (logged); `None` for the rest
+/// (seeks, volume, queue edits), which can come in bursts.
+fn transport_name(cmd: &PlayerCommand) -> Option<&'static str> {
+    Some(match cmd {
+        PlayerCommand::Play => "play",
+        PlayerCommand::Pause => "pause",
+        PlayerCommand::Toggle => "toggle",
+        PlayerCommand::Stop => "stop",
+        PlayerCommand::Next => "next",
+        PlayerCommand::Previous => "previous",
+        PlayerCommand::Start { .. } => "start",
+        PlayerCommand::Jump { .. } => "jump",
+        PlayerCommand::QueueReplace { .. } => "queue-replace",
+        _ => return None,
+    })
+}
+
 struct Inner {
+    /// When the last load was sent (for the time-to-first-audio log).
+    loaded_at: Option<std::time::Instant>,
     engine: Option<Engine>,
     queue: PlayQueue,
     state: PlayerState,
@@ -93,6 +112,10 @@ struct Inner {
     keys: HashMap<u64, KeyInfo>,
     /// Engine key of the current item, while the engine holds it.
     loaded: Option<u64>,
+    /// Key of the last item this player loaded itself (a skip, a jump, a
+    /// restore). Keys only grow, so an engine start with a smaller key was
+    /// sent before that load and is stale, however late it is handled.
+    load_key: u64,
     /// Engine key and uid of the prepared next item.
     prepared: Option<(u64, String)>,
     /// Start position for the current item when the engine does not hold it.
@@ -150,6 +173,7 @@ impl Player {
             ..PlayerState::default()
         };
         let mut inner = Inner {
+            loaded_at: None,
             engine: Some(engine),
             queue: PlayQueue::new(opts.uid_prefix.clone()),
             state,
@@ -161,6 +185,7 @@ impl Player {
             next_key: 0,
             keys: HashMap::new(),
             loaded: None,
+            load_key: 0,
             prepared: None,
             resume_ms: 0,
             stored_id: None,
@@ -176,7 +201,42 @@ impl Player {
             .spawn(move || {
                 for ev in engine_events {
                     let mut g = worker.lock().unwrap_or_else(|p| p.into_inner());
+                    let before = g.state.playback;
+                    let what = match &ev {
+                        Event::State(s) => Some(format!("engine {s:?}")),
+                        Event::TrackEnded { reason, .. } => Some(format!("ended {reason:?}")),
+                        Event::TrackStarted { .. } => Some("started".into()),
+                        Event::Error { .. } => Some("error".into()),
+                        _ => None,
+                    };
                     g.on_engine(ev);
+                    let flap = matches!(
+                        (before, g.state.playback),
+                        (Playback::Playing, Playback::Buffering)
+                            | (Playback::Buffering, Playback::Playing)
+                    );
+                    if g.state.playback != before
+                        && let Some(what) = what
+                    {
+                        // Underruns flap between these two: debug only.
+                        if flap {
+                            tracing::debug!(
+                                target: "tonearm::transport",
+                                from = ?before,
+                                to = ?g.state.playback,
+                                cause = %what,
+                                "playback changed"
+                            );
+                            continue;
+                        }
+                        tracing::info!(
+                            target: "tonearm::transport",
+                            from = ?before,
+                            to = ?g.state.playback,
+                            cause = %what,
+                            "playback changed"
+                        );
+                    }
                 }
             })
             .map_err(tonearm_playback::EngineError::Thread)?;
@@ -199,7 +259,23 @@ impl Player {
 
     /// Runs a command (local UI, MPRIS or a remote session).
     pub fn command(&self, cmd: PlayerCommand) -> Result<Value, ErrorBody> {
-        self.lock().execute(cmd)
+        let mut g = self.lock();
+        let Some(name) = transport_name(&cmd) else {
+            return g.execute(cmd);
+        };
+        let before = g.state.playback;
+        let r = g.execute(cmd);
+        // Transport commands come at human rate: always logged, with the
+        // outcome, so a "play snapped back" report shows who paused.
+        tracing::info!(
+            target: "tonearm::transport",
+            command = name,
+            from = ?before,
+            to = ?g.state.playback,
+            error = r.as_ref().err().map(|e| e.message.as_str()),
+            "command"
+        );
+        r
     }
 
     /// Current state, with a fresh position anchor.
@@ -579,10 +655,13 @@ impl Inner {
         let key = self.key_for(&item.uid, &r, item.meta.duration_ms, start_ms);
         self.apply_skip_silence(&r);
         let item = self.play_item(key, &r, k);
+        tracing::debug!(index = k, key, start_ms, play, "load");
         if let Some(e) = &self.engine {
             e.load(item, start_ms, play);
         }
+        self.loaded_at = Some(std::time::Instant::now());
         self.loaded = Some(key);
+        self.load_key = key;
         self.prepared = None;
         self.resume_ms = start_ms;
         self.state.playback = if play {
@@ -659,9 +738,26 @@ impl Inner {
     fn on_engine(&mut self, ev: Event) {
         match ev {
             Event::TrackStarted { key } => {
+                // The engine reported it before a skip that this player has
+                // handled since: moving back to it would make the next skip
+                // start from the wrong item.
+                if key < self.load_key {
+                    tracing::debug!(key, load_key = self.load_key, "stale track start ignored");
+                    return;
+                }
                 let Some(info) = self.keys.get(&key).cloned() else {
                     return;
                 };
+                if self.loaded == Some(key)
+                    && let Some(t) = self.loaded_at.take()
+                {
+                    tracing::info!(
+                        target: "tonearm::transport",
+                        start_ms = info.start_ms,
+                        first_audio_ms = t.elapsed().as_millis() as u64,
+                        "track started"
+                    );
+                }
                 if let Some(k) = self.queue.index_of(&info.uid) {
                     self.queue.set_current(k);
                 }

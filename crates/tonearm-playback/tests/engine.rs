@@ -540,3 +540,110 @@ fn position_rate_follows_speed_when_resampling() {
         );
     }
 }
+
+/// Android bug 1 ("play snaps back"): when the queue ends, the render thread
+/// queues its `Idle` note until the last frames are audible. A load issued
+/// in that window (play pressed, a skip, the next item arriving late) must
+/// not be wiped by that stale note.
+#[test]
+fn a_load_right_at_the_end_of_the_queue_keeps_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let short = fixture(dir.path(), "short.flac", &Audio::secs(0.4));
+    let long = fixture(dir.path(), "long.flac", &Audio::secs(5.0));
+    for (i, delay) in [300u64, 340, 380, 420, 460].into_iter().enumerate() {
+        let (e, rx, rec) = start(CaptureMode::Realtime { period: 512 }, RATE, no_fades());
+        e.load(PlayItem::file(1, &short), 0, true);
+        until(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::TrackStarted { key: 1 })
+        });
+        std::thread::sleep(Duration::from_millis(delay));
+        e.load(PlayItem::file(2, &long), 0, true);
+        until(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::TrackStarted { key: 2 })
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        let late: Vec<Event> = rx.try_iter().collect();
+        assert_eq!(
+            e.state(),
+            PlayState::Playing,
+            "run {i} ({delay} ms): {late:?}"
+        );
+        assert!(
+            !late.iter().any(is_stopped),
+            "run {i} ({delay} ms): stopped after the new load: {late:?}"
+        );
+        let r = rec.lock().unwrap();
+        let tail = &r[r.len().saturating_sub(4096)..];
+        assert!(
+            tail.iter().any(|s| s.abs() > 0.01),
+            "run {i} ({delay} ms): silent after the new load"
+        );
+        drop(r);
+        e.shutdown();
+    }
+}
+
+/// Skipping to the item that is already prepared as the next one (the
+/// player prepares it after each start, then the user presses next): the
+/// worker has it open, so the load reuses the decoder in place. It must
+/// start, from its beginning.
+#[test]
+fn loading_the_prepared_next_item_starts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "a.flac", &Audio::secs(5.0));
+    let b = fixture(dir.path(), "b.flac", &Audio::secs(5.0));
+    for round in 0..10u64 {
+        let (e, rx, _) = start(CaptureMode::Realtime { period: 256 }, RATE, no_fades());
+        e.load(PlayItem::file(1, &a), 0, true);
+        until(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::TrackStarted { key: 1 })
+        });
+        e.set_next(Some(PlayItem::file(2, &b)));
+        std::thread::sleep(Duration::from_millis(round * 20));
+        e.load(PlayItem::file(3, &b), 0, true);
+        until(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::TrackStarted { key: 3 })
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let (key, pos) = e.position().unwrap();
+        assert_eq!(key, 3, "round {round}");
+        assert!((200..800).contains(&pos), "round {round}: at {pos} ms");
+        e.shutdown();
+    }
+}
+
+/// Two quick skips: the first item's start is heard only after the second
+/// load (notes wait for the device), so its slot is no longer current. The
+/// note is stale: reporting it would move the player back to the skipped
+/// item and prepare the wrong next one.
+#[test]
+fn a_start_heard_after_a_newer_load_is_not_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "a.flac", &Audio::secs(5.0));
+    let b = fixture(dir.path(), "b.flac", &Audio::secs(5.0));
+    for round in 0..10u64 {
+        let (e, rx, _) = start(
+            CaptureMode::Realtime { period: 256 },
+            RATE,
+            Transitions::default(),
+        );
+        e.load(PlayItem::file(1, &a), 0, true);
+        until(&rx, Duration::from_secs(5), |e| {
+            matches!(e, Event::TrackStarted { key: 1 })
+        });
+        e.load(PlayItem::file(2, &b), 0, true);
+        std::thread::sleep(Duration::from_millis(5 + round * 3));
+        e.load(PlayItem::file(3, &a), 0, true);
+        let mut started = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(Event::TrackStarted { key }) => started.push(key),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert_eq!(started, vec![3], "round {round}");
+        e.shutdown();
+    }
+}

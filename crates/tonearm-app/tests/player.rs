@@ -490,3 +490,33 @@ fn position_anchor_follows_the_playback_speed() {
     assert_eq!(s.position.rate, 1.5);
     core.shutdown();
 }
+
+/// Two skips in quick succession (two threads, a double tap, a remote
+/// controller): the player ends two items on. The first skip's item starts
+/// in the engine after the second skip was issued; its late "started" event
+/// used to move the queue back to it (seen as a flaky remote test).
+#[test]
+fn rapid_skips_land_on_the_last_one() {
+    let f = fixture(&[8.0, 8.0, 8.0, 8.0, 8.0, 8.0]);
+    let (core, _) = open(&f, CaptureMode::Realtime { period: 256 });
+    let tracks = scan(&core, &f);
+    for round in 0..15 {
+        core.play_tracks(&tracks, 0).unwrap();
+        wait(&core, "song 0", |s| {
+            current(s).as_deref() == Some("Song 0") && s.playback == Playback::Playing
+        });
+        cmd(&core, PlayerCommand::Next);
+        // A network hop between the two (0-70 ms).
+        std::thread::sleep(Duration::from_millis(round * 5));
+        cmd(&core, PlayerCommand::Next);
+        std::thread::sleep(Duration::from_millis(300));
+        let s = core.player().snapshot();
+        assert_eq!(
+            current(&s).as_deref(),
+            Some("Song 2"),
+            "round {round} ({} ms apart)",
+            round * 5
+        );
+    }
+    core.shutdown();
+}

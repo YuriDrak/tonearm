@@ -334,6 +334,7 @@ impl Engine {
             next: None,
             last_state: PlayState::Stopped,
             wants_play: false,
+            activations: 0,
             dsp: dsp_ctl,
             published: published.clone(),
         };
@@ -484,6 +485,8 @@ struct Controller {
     next: Option<usize>,
     last_state: PlayState,
     wants_play: bool,
+    /// `RenderCmd::Activate` sent (see `RenderNote::Idle`).
+    activations: u64,
     dsp: tonearm_dsp::DspControl,
     published: Arc<Published>,
 }
@@ -504,6 +507,12 @@ impl Controller {
     fn set_state(&mut self, s: PlayState) {
         self.state.store(state_to_u8(s), Ordering::Relaxed);
         if s != self.last_state {
+            // Buffering flaps during an underrun storm: debug only.
+            if matches!(s, PlayState::Buffering) || self.last_state == PlayState::Buffering {
+                tracing::debug!(from = ?self.last_state, to = ?s, "engine state");
+            } else {
+                tracing::info!(from = ?self.last_state, to = ?s, "engine state");
+            }
             self.last_state = s;
             self.emit(Event::State(s));
         }
@@ -533,6 +542,7 @@ impl Controller {
         let Some(cur) = self.current else { return };
         let slot = 1 - cur;
         let generation = self.load_worker(slot, &item, 0);
+        tracing::debug!(key = item.key, slot, generation, "prepare next");
         self.send(RenderCmd::Prepare {
             slot,
             key: item.key,
@@ -555,7 +565,9 @@ impl Controller {
                     let _ = self.workers[n].send(WorkerCmd::Idle);
                 }
                 let generation = self.load_worker(slot, &item, start_ms);
+                tracing::debug!(key = item.key, slot, generation, start_ms, play, "load");
                 let start_frame = start_ms * u64::from(self.rate) / 1000;
+                self.activations += 1;
                 self.send(RenderCmd::Activate {
                     slot,
                     key: item.key,
@@ -664,8 +676,18 @@ impl Controller {
                 // Notes trail the audio by the output latency; a slot reloaded in the
                 // meantime makes this one stale.
                 if self.key_of(slot) != Some(key) {
+                    tracing::debug!(key, slot, now = ?self.key_of(slot), "stale started note");
                     return;
                 }
+                // The slot was current, but a load has moved playback to the
+                // other one since (two quick skips: this item's first audio
+                // reached the device after the second load). Reporting it
+                // would send the player back to the skipped item.
+                if Some(slot) != self.current && Some(slot) != self.next {
+                    tracing::debug!(key, slot, "superseded started note");
+                    return;
+                }
+                tracing::debug!(key, slot, "started");
                 if Some(slot) == self.next {
                     // A transition began: the next item is now current.
                     self.next = None;
@@ -713,7 +735,11 @@ impl Controller {
                     self.prepare_next(item);
                 }
             }
-            RenderNote::Idle => {
+            // Stale: a load was sent after the render went idle.
+            RenderNote::Idle { activations } if activations != self.activations => {
+                tracing::debug!("stale idle note ignored (a load followed it)");
+            }
+            RenderNote::Idle { .. } => {
                 self.current = None;
                 self.next = None;
                 self.wants_play = false;
