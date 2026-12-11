@@ -6,6 +6,13 @@
 //!   → volume boost → true-peak limiter
 //! ```
 //!
+//! The limiter is always last. With the user's limiter off, a zero-latency
+//! peak guard takes its place: unity gain (bit-exact) while the signal stays
+//! within 0 dBFS, an instant gain reduction on an over and a smooth release,
+//! so EQ boosts never hard-clip in the device. It adds no latency, so
+//! switching it never misaligns the structural crossfade. The bypass runs
+//! nothing at all.
+//!
 //! The control side compiles a [`DspConfig`] into a [`Plan`] (all trigonometry
 //! and allocation happen there) and hands it over a bounded lock-free channel
 //! (`std::sync::mpsc::sync_channel`, used only with `try_send`/`try_recv`).
@@ -37,6 +44,8 @@ pub const MAX_FILTERS: usize = 56;
 const MAX_LOOKAHEAD_MS: f32 = 10.0;
 /// Soft-clip knee of the volume boost (−1 dBFS).
 const BOOST_KNEE: f32 = 0.891;
+/// Release of the headroom guard.
+const GUARD_RELEASE_MS: f32 = 50.0;
 /// Plans in flight between the two sides.
 const IN_FLIGHT: usize = 4;
 
@@ -178,6 +187,46 @@ pub struct Processor {
     boost: Smoother,
     boost_on: bool,
     limiter: Limiter,
+    guard: Guard,
+}
+
+/// Zero-latency over protection used when the limiter is off (see the
+/// module docs). Real-time safe: arithmetic on two floats.
+#[derive(Debug, Clone, Copy)]
+struct Guard {
+    gain: f32,
+    release: f32,
+}
+
+impl Guard {
+    fn new(rate: u32) -> Self {
+        Guard {
+            gain: 1.0,
+            release: time_coef(GUARD_RELEASE_MS, rate),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, buf: &mut [f32], channels: usize) {
+        for f in buf.chunks_exact_mut(channels) {
+            let peak = f.iter().fold(0f32, |m, x| m.max(x.abs()));
+            if self.gain < 1.0 {
+                // Release toward unity; snap so the steady state is exact.
+                self.gain = 1.0 - (1.0 - self.gain) * self.release;
+                if self.gain > 1.0 - 1e-6 {
+                    self.gain = 1.0;
+                }
+            }
+            if peak * self.gain > 1.0 {
+                self.gain = 1.0 / peak;
+            }
+            if self.gain < 1.0 {
+                for x in f.iter_mut() {
+                    *x *= self.gain;
+                }
+            }
+        }
+    }
 }
 
 impl Processor {
@@ -195,6 +244,7 @@ impl Processor {
                 (MAX_LOOKAHEAD_MS * 0.001 * rate as f32).ceil() as usize,
                 glide,
             ),
+            guard: Guard::new(rate),
         }
     }
 
@@ -264,7 +314,13 @@ impl Processor {
                     };
                 }
             }
-            Stage::Limiter => self.limiter.process(buf, channels),
+            Stage::Limiter => {
+                if self.limiter.enabled() {
+                    self.limiter.process(buf, channels);
+                } else {
+                    self.guard.process(buf, channels);
+                }
+            }
         }
     }
 

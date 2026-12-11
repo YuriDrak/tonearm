@@ -5,6 +5,7 @@
 
 use crate::{AppCore, AppError, Result};
 use tonearm_core::dsp::autoeq;
+use tonearm_core::dsp::config::ranges;
 use tonearm_core::dsp::output_format::OutputFormat;
 use tonearm_core::dsp::{DspConfig, eq};
 use tonearm_core::settings::{self, FadeCurve, SkipSilence, TransitionSettings};
@@ -124,8 +125,8 @@ impl AppCore {
             status,
             output_bypass: o.bypass,
             global_bypass: self.db.setting(&settings::DSP_GLOBAL_BYPASS)?,
-            speed: self.db.setting(&settings::PLAYBACK_SPEED)?,
-            pitch: self.db.setting(&settings::PLAYBACK_PITCH)?,
+            speed: ranges::SPEED.snap(self.db.setting(&settings::PLAYBACK_SPEED)?),
+            pitch: ranges::PITCH_SEMITONES.snap(self.db.setting(&settings::PLAYBACK_PITCH)?),
             skip_silence: self.db.setting(&settings::DSP_SKIP_SILENCE)?,
             transitions: self.db.setting(&settings::PLAYBACK_TRANSITIONS)?,
             output_format: self.db.setting(&settings::OUTPUT_FORMAT)?,
@@ -262,9 +263,10 @@ impl AppCore {
     }
 
     pub fn set_playback_speed(&self, speed: f32, pitch_semitones: f32) -> Result<DspState> {
-        use tonearm_core::dsp::config::ranges;
-        let speed = ranges::SPEED.clamp(speed);
-        let pitch = ranges::PITCH_SEMITONES.clamp(pitch_semitones);
+        // Snapped to the slider steps: a value a hair off neutral (1.0028×)
+        // would engage the time-stretch on every track for no audible change.
+        let speed = ranges::SPEED.snap(speed);
+        let pitch = ranges::PITCH_SEMITONES.snap(pitch_semitones);
         self.db.set_setting(&settings::PLAYBACK_SPEED, &speed)?;
         self.db.set_setting(&settings::PLAYBACK_PITCH, &pitch)?;
         self.player.set_tempo(speed, pitch);

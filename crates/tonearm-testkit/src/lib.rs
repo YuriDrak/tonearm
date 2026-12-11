@@ -467,6 +467,144 @@ pub mod signal {
         f0 * ((f1 / f0).ln() * t / secs).exp()
     }
 
+    /// Fitted sine of channel 0 over `x[skip..]`: `(freq, amplitude, residual rms)`.
+    ///
+    /// Four-parameter sine fit (IEEE 1057): the zero-crossing rate (or
+    /// `freq_hint` when it is more than 5 % away) seeds Gauss-Newton on
+    /// `a·sin + b·cos + c` and the frequency converge on the exact tone, so a
+    /// stage that shifts pitch slightly is still measured correctly.
+    pub fn fit_sine(
+        x: &[f32],
+        channels: usize,
+        rate: u32,
+        freq_hint: f64,
+        skip: usize,
+    ) -> (f64, f64, f64) {
+        let ys: Vec<f64> = x
+            .chunks_exact(channels)
+            .skip(skip)
+            .map(|f| f64::from(f[0]))
+            .collect();
+        let n = ys.len().max(1);
+        // Start from the zero-crossing rate (interpolated crossing times),
+        // which lands well within Gauss-Newton's capture range for a tone.
+        let mean = ys.iter().sum::<f64>() / n as f64;
+        let mut first = None;
+        let mut last = 0f64;
+        let mut count = 0usize;
+        for k in 1..ys.len() {
+            let (a, b) = (ys[k - 1] - mean, ys[k] - mean);
+            if a < 0.0 && b >= 0.0 {
+                let t = (k - 1) as f64 + a / (a - b);
+                first.get_or_insert(t);
+                last = t;
+                count += 1;
+            }
+        }
+        let mut w = match first {
+            Some(t0) if count >= 3 && last > t0 => 2.0 * PI * (count - 1) as f64 / (last - t0),
+            _ => 2.0 * PI * freq_hint / f64::from(rate),
+        };
+        let hint_w = 2.0 * PI * freq_hint / f64::from(rate);
+        if (w / hint_w - 1.0).abs() > 0.05 {
+            w = hint_w;
+        }
+        // Three-parameter fit at that frequency, then Gauss-Newton.
+        let mut sol = lsq(
+            &ys,
+            |k| {
+                let (s, c) = (w * k as f64).sin_cos();
+                [s, c, 1.0, 0.0]
+            },
+            3,
+        );
+        for _ in 0..8 {
+            let (a, b) = (sol[0], sol[1]);
+            let d = lsq(
+                &ys,
+                |k| {
+                    let t = k as f64;
+                    let (s, c) = (w * t).sin_cos();
+                    [s, c, 1.0, t * (a * c - b * s)]
+                },
+                4,
+            );
+            sol = d;
+            w += d[3];
+            if d[3].abs() < 1e-15 {
+                break;
+            }
+        }
+        let sol = lsq(
+            &ys,
+            |k| {
+                let (s, c) = (w * k as f64).sin_cos();
+                [s, c, 1.0, 0.0]
+            },
+            3,
+        );
+        let mut res = 0f64;
+        for (k, &y) in ys.iter().enumerate() {
+            let (s, c) = (w * k as f64).sin_cos();
+            let e = y - (sol[0] * s + sol[1] * c + sol[2]);
+            res += e * e;
+        }
+        let amp = (sol[0] * sol[0] + sol[1] * sol[1]).sqrt();
+        (
+            w * f64::from(rate) / (2.0 * PI),
+            amp,
+            (res / n as f64).sqrt(),
+        )
+    }
+
+    /// THD+N in dB (residual rms relative to the fundamental's rms) of
+    /// channel 0 after `skip` frames. A clean 16-bit sine at −6 dBFS
+    /// measures about −92 dB, a 24-bit one about −140 dB.
+    pub fn thd_n_db(x: &[f32], channels: usize, rate: u32, freq_hint: f64, skip: usize) -> f64 {
+        let (_, amp, res) = fit_sine(x, channels, rate, freq_hint, skip);
+        20.0 * (res / (amp / 2f64.sqrt())).log10()
+    }
+
+    /// Least squares on the first `m` of four basis functions.
+    fn lsq(ys: &[f64], basis: impl Fn(usize) -> [f64; 4], m: usize) -> [f64; 4] {
+        let mut a = [[0f64; 4]; 4];
+        let mut v = [0f64; 4];
+        for (k, &y) in ys.iter().enumerate() {
+            let b = basis(k);
+            for r in 0..m {
+                v[r] += b[r] * y;
+                for c in 0..m {
+                    a[r][c] += b[r] * b[c];
+                }
+            }
+        }
+        for col in 0..m {
+            let piv = (col..m)
+                .max_by(|&p, &q| a[p][col].abs().total_cmp(&a[q][col].abs()))
+                .unwrap_or(col);
+            a.swap(col, piv);
+            v.swap(col, piv);
+            let d = a[col][col];
+            if d.abs() < 1e-300 {
+                continue;
+            }
+            for r in 0..m {
+                if r != col {
+                    let k = a[r][col] / d;
+                    for c in 0..m {
+                        a[r][c] -= k * a[col][c];
+                    }
+                    v[r] -= k * v[col];
+                }
+            }
+        }
+        let mut out = [0f64; 4];
+        for r in 0..m {
+            out[r] = v[r] / a[r][r];
+        }
+        out
+    }
+
     /// Deterministic white noise in [−amp, amp].
     pub fn noise(frames: usize, amp: f32, channels: usize, seed: u32) -> Vec<f32> {
         let mut x = seed.max(1);

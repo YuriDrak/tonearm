@@ -286,7 +286,7 @@ pub use self::device::CpalOutput;
 mod device {
     use super::*;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{FromSample, SampleFormat, SizedSample};
+    use cpal::{SampleFormat, SizedSample};
     use std::sync::mpsc;
     use tonearm_dsp::output_format::{self, Dither, OutputFormat};
 
@@ -349,6 +349,41 @@ mod device {
 
     type SharedRing = Arc<Mutex<Consumer<f32>>>;
 
+    /// Device sample types, converted with rounding and clamping
+    /// (`output_format::to_i16` and friends) rather than cpal's truncating casts.
+    trait DeviceSample: SizedSample + Send + 'static {
+        fn from_f32(s: f32) -> Self;
+    }
+    impl DeviceSample for f32 {
+        #[inline]
+        fn from_f32(s: f32) -> Self {
+            // The limiter holds the ceiling; this only guards against NaN/overs.
+            if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+    }
+    impl DeviceSample for i16 {
+        #[inline]
+        fn from_f32(s: f32) -> Self {
+            output_format::to_i16(s)
+        }
+    }
+    impl DeviceSample for u16 {
+        #[inline]
+        fn from_f32(s: f32) -> Self {
+            output_format::to_u16(s)
+        }
+    }
+    impl DeviceSample for i32 {
+        #[inline]
+        fn from_f32(s: f32) -> Self {
+            output_format::to_i32(s)
+        }
+    }
+
     fn build<T>(
         device: &cpal::Device,
         channels: usize,
@@ -358,7 +393,7 @@ mod device {
         dither_bits: Option<u32>,
     ) -> Result<cpal::Stream, OutputError>
     where
-        T: SizedSample + FromSample<f32>,
+        T: DeviceSample,
     {
         let err_shared = shared.clone();
         let mut st = FillState::new(rate);
@@ -376,7 +411,7 @@ mod device {
                 move |data: &mut [T], _| {
                     // The ring is only contended while the output reconnects.
                     let Ok(mut ring) = ring.try_lock() else {
-                        data.iter_mut().for_each(|s| *s = T::from_sample(0.0));
+                        data.iter_mut().for_each(|s| *s = T::from_f32(0.0));
                         return;
                     };
                     // Fixed-size pieces through a stack buffer: no allocation.
@@ -394,12 +429,12 @@ mod device {
                             let (l, r) = (scratch[f * 2], scratch[f * 2 + 1]);
                             let out = &mut data[(done + f) * channels..(done + f + 1) * channels];
                             match channels {
-                                1 => out[0] = T::from_sample(0.5 * (l + r)),
+                                1 => out[0] = T::from_f32(0.5 * (l + r)),
                                 _ => {
-                                    out[0] = T::from_sample(l);
-                                    out[1] = T::from_sample(r);
+                                    out[0] = T::from_f32(l);
+                                    out[1] = T::from_f32(r);
                                     for o in &mut out[2..] {
-                                        *o = T::from_sample(0.0);
+                                        *o = T::from_f32(0.0);
                                     }
                                 }
                             }

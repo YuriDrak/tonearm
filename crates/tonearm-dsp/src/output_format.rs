@@ -106,6 +106,30 @@ impl Dither {
     }
 }
 
+/// `f32` (±1.0 full scale) to a 16-bit device sample: rounded to the
+/// nearest step and clamped. A plain `as` cast truncates toward zero, which
+/// leaves a 2-LSB dead zone around silence (crossover distortion on quiet
+/// passages) and biases every sample toward zero.
+#[inline]
+pub fn to_i16(s: f32) -> i16 {
+    (s * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16
+}
+
+/// Unsigned 16-bit device sample (offset binary).
+#[inline]
+pub fn to_u16(s: f32) -> u16 {
+    (i32::from(to_i16(s)) + 32_768) as u16
+}
+
+/// 32-bit device sample (also used for 24-bit-in-32 outputs): rounded and
+/// clamped in `f64`, where every `f32` sample is exact.
+#[inline]
+pub fn to_i32(s: f32) -> i32 {
+    (f64::from(s) * 2_147_483_648.0)
+        .round()
+        .clamp(-2_147_483_648.0, 2_147_483_647.0) as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +150,35 @@ mod tests {
         };
         assert_eq!(choose_rate(&fixed, 48_000, &[(44_100, 48_000)]), 44_100);
         assert_eq!(choose_rate(&fixed, 48_000, &[(48_000, 48_000)]), 48_000);
+    }
+
+    #[test]
+    fn integer_conversion_rounds_and_clamps() {
+        let lsb = 1.0 / 32_768.0;
+        assert_eq!(to_i16(0.0), 0);
+        assert_eq!(to_i16(0.4 * lsb), 0);
+        assert_eq!(to_i16(0.6 * lsb), 1);
+        assert_eq!(to_i16(-0.6 * lsb), -1);
+        assert_eq!(to_i16(-0.4 * lsb), 0);
+        assert_eq!(to_i16(1.0), 32_767);
+        assert_eq!(to_i16(1.7), 32_767);
+        assert_eq!(to_i16(-1.0), -32_768);
+        assert_eq!(to_i16(-3.0), -32_768);
+        assert_eq!(to_u16(0.0), 32_768);
+        assert_eq!(to_u16(-1.0), 0);
+        assert_eq!(to_u16(1.0), 65_535);
+        assert_eq!(to_i32(1.0), i32::MAX);
+        assert_eq!(to_i32(-1.0), i32::MIN);
+        assert_eq!(to_i32(0.5), 1 << 30);
+        // 24-bit material carried in 32 bits stays exact.
+        let x = 1_234_567.0 / 8_388_608.0;
+        assert_eq!(to_i32(x), 1_234_567 << 8);
+        // Symmetric around zero: no dead zone, no bias.
+        for k in -100..=100 {
+            let v = k as f32 * lsb;
+            assert_eq!(i32::from(to_i16(v)), k);
+            assert_eq!(i32::from(to_i16(-v)), -k);
+        }
     }
 
     #[test]

@@ -236,8 +236,12 @@ impl AppCore {
         let (profile, bypass) = dsp::startup_dsp(&db)?;
         cfg.player.engine.dsp = profile;
         cfg.player.engine.dsp_bypass = bypass;
-        cfg.player.engine.speed = db.setting(&settings::PLAYBACK_SPEED)?;
-        cfg.player.engine.pitch = db.setting(&settings::PLAYBACK_PITCH)?;
+        // Snapped: values stored before snapping existed (1.0028×) must not
+        // keep the time-stretch engaged.
+        use tonearm_core::dsp::config::ranges;
+        cfg.player.engine.speed = ranges::SPEED.snap(db.setting(&settings::PLAYBACK_SPEED)?);
+        cfg.player.engine.pitch =
+            ranges::PITCH_SEMITONES.snap(db.setting(&settings::PLAYBACK_PITCH)?);
         cfg.player.engine.resampler = db.setting(&settings::OUTPUT_FORMAT)?.resampler;
         let stored = db.setting(&settings::PLAYBACK_TRANSITIONS)?;
         if stored != settings::TransitionSettings::default() {

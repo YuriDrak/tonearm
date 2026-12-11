@@ -7,8 +7,11 @@
 //! WSOLA: 24 ms Hann frames overlap-added at a 12 ms synthesis hop; each
 //! new frame is taken within ±6 ms of its nominal analysis position, at the
 //! offset whose first half best matches the natural continuation of the
-//! previous frame (normalised cross-correlation on a mono sum, coarse search
-//! on every 2nd offset with 4× decimated sums, then refined).
+//! previous frame (normalised cross-correlation on a mono sum: every offset
+//! scored on 4× decimated sums, then the best ±2 refined on full sums).
+//! Scoring every offset matters: a grid of every 2nd offset can tie between
+//! two neighbours of an off-grid optimum and settle one sample off at the
+//! edge of the range, a phase jump heard as roughness.
 //!
 //! When `speed == 1` and `pitch == 0` and the stage has not been engaged
 //! since the last [`Tempo::reset`], audio passes through unchanged.
@@ -312,7 +315,7 @@ impl Tempo {
                 best_s = s;
                 best = c;
             }
-            c += 2;
+            c += 1;
         }
         let (rlo, rhi) = (best.saturating_sub(2).max(lo), (best + 2).min(hi));
         best_s = f32::MIN;

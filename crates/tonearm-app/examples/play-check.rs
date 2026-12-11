@@ -31,7 +31,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
     let resume = args.iter().any(|a| a == "--resume");
     let t0 = Instant::now();
-    let out = CpalOutput::open_default()?;
+    // The stored output format, as the desktop app opens it.
+    let out = CpalOutput::open_with(&tonearm_app::stored_output_format(Path::new(data)))?;
     println!(
         "{:>6} ms  output {} at {} Hz",
         t0.elapsed().as_millis(),

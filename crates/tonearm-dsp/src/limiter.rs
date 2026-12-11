@@ -188,6 +188,10 @@ impl Limiter {
         }
     }
 
+    pub fn enabled(&self) -> bool {
+        self.p.enabled
+    }
+
     /// Frames of delay this limiter adds while enabled.
     pub fn latency(&self) -> usize {
         if self.p.enabled {

@@ -130,6 +130,33 @@ fn per_output_settings_persist_across_restart() {
     core.shutdown();
 }
 
+/// A slider left a hair off neutral (the owner's 1.0028× / −0.03 st) kept
+/// the time-stretch engaged on every track. Values snap to the slider step,
+/// including ones stored before snapping existed.
+#[test]
+fn speed_and_pitch_snap_to_their_steps() {
+    let f = fixture(&[]);
+    {
+        let (core, _) = open(&f);
+        let s = core.set_playback_speed(1.0028006, -0.032_247_44).unwrap();
+        assert_eq!((s.speed, s.pitch), (1.0, 0.0));
+        let s = core.set_playback_speed(1.26, 2.4).unwrap();
+        assert_eq!((s.speed, s.pitch), (1.25, 2.5));
+        core.shutdown();
+    }
+    // A value written by an older build is snapped when read back.
+    let db = tonearm_library::Database::open(f.data.join("library.db")).unwrap();
+    db.set_setting(&tonearm_core::settings::PLAYBACK_SPEED, &1.0028006f32)
+        .unwrap();
+    db.set_setting(&tonearm_core::settings::PLAYBACK_PITCH, &-0.032_247_44f32)
+        .unwrap();
+    drop(db);
+    let (core, _) = open(&f);
+    let s = core.dsp_state().unwrap();
+    assert_eq!((s.speed, s.pitch), (1.0, 0.0));
+    core.shutdown();
+}
+
 #[test]
 fn profiles_save_modify_load_and_delete() {
     let f = fixture(&[]);

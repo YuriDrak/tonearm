@@ -43,6 +43,16 @@ impl Range {
             self.default
         }
     }
+    /// [`Range::clamp`], then rounded to the nearest `step` from `default`,
+    /// so a slider dragged near the default lands exactly on it.
+    pub fn snap(&self, v: f32) -> f32 {
+        let v = self.clamp(v);
+        if self.step <= 0.0 {
+            return v;
+        }
+        let steps = ((v - self.default) / self.step).round();
+        (self.default + steps * self.step).clamp(self.min, self.max)
+    }
 }
 
 /// Ranges of every numeric parameter (our choices, UNKNOWNS DSP-01).
