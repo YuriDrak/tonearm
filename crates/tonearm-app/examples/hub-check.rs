@@ -5,6 +5,8 @@
 //! ```text
 //! hub-check pair DIR NAME HUB_ADDR CODE   # once per instance, with a fresh hub code
 //! hub-check run DIR_A DIR_B               # registry + relayed control
+//! hub-check leave DIR                     # unpair a throwaway at the hub
+//! hub-check handoff DIR ADDR CODE MUSIC   # direct pairing + play there
 //! ```
 
 use std::path::Path;
@@ -55,6 +57,67 @@ fn main() -> R<()> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["handoff", dir, addr, code, music] => {
+            // Pairs directly with a player (e.g. `tonearmd --player`), plays
+            // this instance's library and moves playback there.
+            let (core, r) = instance(Path::new(dir), "Check controller")?;
+            core.add_music_folder(Path::new(music))?;
+            core.scan(false, &Default::default(), &mut |_| {})?;
+            let tracks = core.library().tracks(
+                &Default::default(),
+                tonearm_core::model::TrackSort::Title,
+                tonearm_core::model::SortOrder::Asc,
+                tonearm_core::model::Page::new(0, 50),
+            )?;
+            println!("controller library: {} tracks", tracks.len());
+            core.play_tracks(&tracks, 0)?;
+            let player = r.pair(addr, code)?;
+            let id = player.id.ok_or("player has no id")?;
+            let t = Instant::now();
+            let target = r.control(&id)?;
+            println!("direct session to {} in {:?}", target.name(), t.elapsed());
+            r.play_there(&target)?;
+            let took = wait("playing there", 10, || {
+                target.state().is_some_and(|s| {
+                    s.playback == tonearm_remote::model::Playback::Playing && s.current.is_some()
+                })
+            })?;
+            let s = target.state().unwrap();
+            println!(
+                "playing on {} after {took:?}: {:?}",
+                target.name(),
+                s.current.map(|c| c.item.meta.title)
+            );
+            std::thread::sleep(Duration::from_secs(2));
+            println!("position there: {} ms", target.position_ms());
+            target.command(PlayerCommand::Next)?;
+            std::thread::sleep(Duration::from_millis(500));
+            println!(
+                "after next: {:?}",
+                target
+                    .state()
+                    .and_then(|s| s.current)
+                    .map(|c| c.item.meta.title)
+            );
+            target.command(PlayerCommand::Pause)?;
+            r.forget(&id);
+            println!("OK");
+        }
+        ["leave", dir] => {
+            // Unpairs a throwaway instance at the hub (hub.forget on itself).
+            let (_core, r) = instance(Path::new(dir), "leaving")?;
+            wait("hub session", 10, || {
+                r.devices().iter().any(|d| d.is_hub && d.online)
+            })?;
+            let hub = r
+                .devices()
+                .into_iter()
+                .find(|d| d.is_hub)
+                .and_then(|d| d.id)
+                .ok_or("no hub")?;
+            r.forget(&hub);
+            println!("{} left the hub", r.device_id());
+        }
         ["pair", dir, name, hub, code] => {
             let (_core, r) = instance(Path::new(dir), name)?;
             let d = r.pair(hub, code)?;
