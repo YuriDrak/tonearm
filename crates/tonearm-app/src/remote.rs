@@ -601,13 +601,26 @@ async fn follow_registry(
     Err(RemoteError::Closed(None))
 }
 
+/// A command waiting in a [`RemoteControl`]'s outbox.
+struct Outgoing {
+    cmd: PlayerCommand,
+    done: Option<Box<dyn FnOnce(Result<serde_json::Value>) + Send>>,
+}
+
 /// A live control session to another player, with a mirror of its state and queue.
+///
+/// The controlled player owns its queue and playback; this only sends it
+/// commands and mirrors what it reports. Commands go through one ordered
+/// outbox, so a burst (a seek-bar drag, quick skips) arrives in order even
+/// when callers are on different threads; pending seeks and volume changes
+/// collapse to the latest one, and a seek shows in the mirror at once.
 pub struct RemoteControl {
-    handle: tokio::runtime::Handle,
     session: Arc<Session>,
     mirror: Arc<Mutex<PlayerMirror>>,
     changes: broadcast::Sender<()>,
+    outbox: tokio::sync::mpsc::UnboundedSender<Outgoing>,
     task: tokio::task::JoinHandle<()>,
+    sender: tokio::task::JoinHandle<()>,
 }
 
 impl std::fmt::Debug for RemoteControl {
@@ -621,7 +634,47 @@ impl std::fmt::Debug for RemoteControl {
 impl Drop for RemoteControl {
     fn drop(&mut self) {
         self.task.abort();
+        self.sender.abort();
     }
+}
+
+/// Drops commands made obsolete by a later one in the same batch: only the
+/// last absolute seek and the last absolute volume of a run are sent.
+fn coalesce(batch: Vec<Outgoing>) -> Vec<Outgoing> {
+    let mut out: Vec<Outgoing> = Vec::with_capacity(batch.len());
+    for o in batch {
+        let replaces = |prev: &PlayerCommand| {
+            matches!(
+                (prev, &o.cmd),
+                (
+                    PlayerCommand::Seek {
+                        position_ms: Some(_),
+                        ..
+                    },
+                    PlayerCommand::Seek {
+                        position_ms: Some(_),
+                        ..
+                    },
+                ) | (
+                    PlayerCommand::SetVolume {
+                        volume: Some(_),
+                        ..
+                    },
+                    PlayerCommand::SetVolume {
+                        volume: Some(_),
+                        ..
+                    },
+                )
+            )
+        };
+        match out.last_mut() {
+            Some(prev) if prev.done.is_none() && o.done.is_none() && replaces(&prev.cmd) => {
+                *prev = o;
+            }
+            _ => out.push(o),
+        }
+    }
+    out
 }
 
 impl RemoteControl {
@@ -635,6 +688,33 @@ impl RemoteControl {
             *lock(&mirror) = m;
         }
         let (changes, _) = broadcast::channel(64);
+        let (outbox, mut queue) = tokio::sync::mpsc::unbounded_channel::<Outgoing>();
+        let sender = {
+            let (session, mirror, changes) = (session.clone(), mirror.clone(), changes.clone());
+            rt.spawn(async move {
+                while let Some(first) = queue.recv().await {
+                    let mut batch = vec![first];
+                    while let Ok(more) = queue.try_recv() {
+                        batch.push(more);
+                    }
+                    for o in coalesce(batch) {
+                        let r = session.command(&o.cmd).await.map_err(Into::into);
+                        if let Err(e) = &r {
+                            tracing::warn!(error = %e, "remote command failed");
+                            // Undo optimistic changes: ask for the real state.
+                            let mut m = PlayerMirror::default();
+                            if m.subscribe(&session).await.is_ok() {
+                                *lock(&mirror) = m;
+                                let _ = changes.send(());
+                            }
+                        }
+                        if let Some(done) = o.done {
+                            done(r);
+                        }
+                    }
+                }
+            })
+        };
         let task = {
             let (session, mirror, changes) = (session.clone(), mirror.clone(), changes.clone());
             rt.spawn(async move {
@@ -652,11 +732,12 @@ impl RemoteControl {
             })
         };
         Ok(RemoteControl {
-            handle: rt.handle().clone(),
             session,
             mirror,
             changes,
+            outbox,
             task,
+            sender,
         })
     }
 
@@ -692,8 +773,82 @@ impl RemoteControl {
         s.position.position_at(self.session.player_now_ms(), dur)
     }
 
+    /// Sends `cmd` and waits for the player's answer (blocking; keeps the
+    /// order with [`send`](Self::send)).
     pub fn command(&self, cmd: PlayerCommand) -> Result<serde_json::Value> {
-        Ok(self.handle.block_on(self.session.command(&cmd))?)
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.enqueue(
+            cmd,
+            Some(Box::new(move |r| {
+                let _ = tx.send(r);
+            })),
+        );
+        rx.recv()
+            .unwrap_or_else(|_| Err(RemoteServiceError::Other("remote control closed".into())))
+    }
+
+    /// Queues `cmd` without waiting; `done` (if any) gets the answer on a
+    /// background thread. Commands are sent in call order.
+    pub fn send(
+        &self,
+        cmd: PlayerCommand,
+        done: Option<Box<dyn FnOnce(Result<serde_json::Value>) + Send>>,
+    ) {
+        self.enqueue(cmd, done);
+    }
+
+    fn enqueue(
+        &self,
+        cmd: PlayerCommand,
+        done: Option<Box<dyn FnOnce(Result<serde_json::Value>) + Send>>,
+    ) {
+        self.optimistic(&cmd);
+        if let Err(e) = self.outbox.send(Outgoing { cmd, done })
+            && let Some(done) = e.0.done
+        {
+            done(Err(RemoteServiceError::Other(
+                "remote control closed".into(),
+            )));
+        }
+    }
+
+    /// Shows a seek or volume change in the mirror before the player confirms
+    /// it, so the controller's UI does not jump back. The player's next state
+    /// event replaces it (a failed command triggers a full resync).
+    fn optimistic(&self, cmd: &PlayerCommand) {
+        let now = self.session.player_now_ms();
+        let changed = {
+            let mut m = lock(&self.mirror);
+            let Some(mut s) = m.state.state().cloned() else {
+                return;
+            };
+            let dur = s.current.as_ref().and_then(|c| c.item.meta.duration_ms);
+            match cmd {
+                PlayerCommand::Seek {
+                    position_ms,
+                    delta_ms,
+                } => {
+                    let cur = s.position.position_at(now, dur) as i64;
+                    let to = match (position_ms, delta_ms) {
+                        (Some(p), _) => *p as i64,
+                        (None, Some(d)) => cur + d,
+                        (None, None) => return,
+                    };
+                    let to = to.max(0) as u64;
+                    s.position.ms = dur.map_or(to, |d| to.min(d));
+                    s.position.at_ms = now;
+                }
+                PlayerCommand::SetVolume {
+                    volume: Some(v), ..
+                } => s.volume = v.clamp(0.0, 1.0),
+                _ => return,
+            }
+            m.state.set(s);
+            true
+        };
+        if changed {
+            let _ = self.changes.send(());
+        }
     }
 
     /// Replaces the remote queue with `items` (in chunks) and starts at `start`.

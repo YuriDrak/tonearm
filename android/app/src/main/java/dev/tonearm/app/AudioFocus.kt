@@ -49,7 +49,7 @@ class AudioFocus(private val context: Context, private val core: Core, private v
                 send(Command.Pause)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                val v = runCatching { core.nowPlaying().volume }.getOrDefault(1.0)
+                val v = runCatching { core.localNowPlaying().volume }.getOrDefault(1.0)
                 if (duckedFrom == null) duckedFrom = v
                 send(Command.SetVolume(v * 0.2))
             }
@@ -76,15 +76,15 @@ class AudioFocus(private val context: Context, private val core: Core, private v
         }
     }
 
-    private fun isPlaying() = runCatching { core.nowPlaying().playing }.getOrDefault(false)
+    private fun isPlaying() = runCatching { core.localNowPlaying().playing }.getOrDefault(false)
 
     private fun send(c: Command) {
-        runCatching { core.command(c) }.onFailure { Log.w("tonearm", "audio focus: $c failed", it) }
+        runCatching { core.localCommand(c) }.onFailure { Log.w("tonearm", "audio focus: $c failed", it) }
     }
 
-    /** Follows the player: takes focus when local playback starts. */
-    fun update(playing: Boolean, local: Boolean) {
-        if (playing && local) {
+    /** Follows this phone's own player: takes focus when its playback starts. */
+    fun update(playing: Boolean) {
+        if (playing) {
             if (!held) {
                 held = am.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                 if (!held) {
@@ -116,7 +116,7 @@ class AudioFocus(private val context: Context, private val core: Core, private v
     }
 
     fun release() {
-        update(playing = false, local = false)
+        update(playing = false)
         if (held) am.abandonAudioFocusRequest(request)
         held = false
     }

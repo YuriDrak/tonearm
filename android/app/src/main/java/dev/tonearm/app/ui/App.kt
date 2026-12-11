@@ -17,6 +17,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,6 +74,7 @@ import dev.tonearm.app.ui.screens.GenreRoute
 import dev.tonearm.app.ui.screens.HomeRoute
 import dev.tonearm.app.ui.screens.LibraryCallbacks
 import dev.tonearm.app.ui.screens.LibraryRoute
+import dev.tonearm.app.ui.screens.ControllingBar
 import dev.tonearm.app.ui.screens.MiniPlayer
 import dev.tonearm.app.ui.screens.NowPlayingScreen
 import dev.tonearm.app.ui.screens.PlayerCallbacks
@@ -160,6 +162,8 @@ private fun Shell(app: TonearmApp) {
             openDevices = { npOpen = false; nav.open(Tab.Settings, Route.Devices) },
             setSleep = { app.sleep.set(it) },
             saveQueue = { name -> actions.fetch("Couldn't save the playlist", { saveQueueAsPlaylist(name) }) { actions.say("Saved “$name”"); libraryVersion++ } },
+            playHere = { actions.run("Couldn't move playback here") { playHere() } },
+            stopControlling = { actions.run("Couldn't disconnect") { controlLocal() } },
         )
     }
 
@@ -241,16 +245,20 @@ private fun Shell(app: TonearmApp) {
                                     )
                                 }
                             }
-                            // Mini player floats over content, above the bar.
+                            // Mini player floats over content, above the bar; while
+                            // another device is controlled, a bar says which one.
                             androidx.compose.animation.AnimatedVisibility(
-                                !npOpen && player.np.hasItem,
+                                !npOpen && (player.np.hasItem || player.controlling != null),
                                 enter = fadeIn(), exit = fadeOut(),
                                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = Space.sm),
                             ) {
-                                MiniPlayer(
-                                    player, pcb,
-                                    coverModifier = Modifier.sharedElement(rememberSharedContentState("cover"), this@AnimatedVisibility),
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                    player.controlling?.let { ControllingBar(it, pcb) }
+                                    MiniPlayer(
+                                        player, pcb,
+                                        coverModifier = Modifier.sharedElement(rememberSharedContentState("cover"), this@AnimatedVisibility),
+                                    )
+                                }
                             }
                             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = Space.miniPlayer))
                         }

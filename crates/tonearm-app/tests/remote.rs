@@ -166,3 +166,156 @@ fn pair_control_and_move_playback() {
     b.shutdown();
     hub_rt.block_on(hub_server.shutdown());
 }
+
+/// The queue belongs to the device that plays it: a controller seeks and
+/// skips on the other device, sees that device's state, and its own queue
+/// and playback stay as they were.
+#[test]
+fn remote_seek_and_skip_leave_the_controllers_queue_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    for i in 0..4 {
+        track(
+            &music,
+            &format!("{i}.flac"),
+            30.0,
+            &Tags::basic(&format!("Song {i}"), "Artist", "Album"),
+        );
+    }
+    let (pc, rpc) = app(dir.path(), "Computer");
+    let (phone, rphone) = app(dir.path(), "Phone");
+    for c in [&pc, &phone] {
+        c.add_music_folder(&music).unwrap();
+        c.scan(false, &Default::default(), &mut |_| {}).unwrap();
+    }
+    let all = |c: &AppCore| {
+        c.library()
+            .tracks(
+                &LibraryFilter::default(),
+                TrackSort::Title,
+                SortOrder::Asc,
+                Page::new(0, 10),
+            )
+            .unwrap()
+    };
+    // Each device has its own queue: the computer plays from song 0, the
+    // phone has songs 2-3 paused at song 3.
+    pc.play_tracks(&all(&pc), 0).unwrap();
+    phone.play_tracks(&all(&phone)[2..], 1).unwrap();
+    phone.player().command(PlayerCommand::Pause).unwrap();
+    wait("computer playing", || {
+        pc.player().snapshot().playback == Playback::Playing
+    });
+    let phone_queue = phone.player().queue_items();
+    let phone_state = phone.player().snapshot();
+
+    let code = rpc.open_pairing();
+    let d = rphone
+        .pair(&format!("127.0.0.1:{}", rpc.port()), &code)
+        .unwrap();
+    let pc_ctl = rphone.control(&d.id.unwrap()).unwrap();
+
+    // Seek forward, then back.
+    pc_ctl
+        .command(PlayerCommand::Seek {
+            position_ms: Some(20_000),
+            delta_ms: None,
+        })
+        .unwrap();
+    wait("computer at 20 s", || {
+        (19_500..23_000).contains(&pc.player().position_ms())
+    });
+    wait("mirror at 20 s", || {
+        (19_500..23_000).contains(&pc_ctl.position_ms())
+    });
+    pc_ctl
+        .command(PlayerCommand::Seek {
+            position_ms: None,
+            delta_ms: Some(-15_000),
+        })
+        .unwrap();
+    wait("computer back near 5 s", || {
+        (4_500..9_000).contains(&pc.player().position_ms())
+    });
+    wait("mirror back near 5 s", || {
+        (4_500..9_000).contains(&pc_ctl.position_ms())
+    });
+
+    // Skip forward twice and back once.
+    pc_ctl.command(PlayerCommand::Next).unwrap();
+    pc_ctl.command(PlayerCommand::Next).unwrap();
+    wait("computer on song 2", || {
+        title(&pc.player().snapshot()).as_deref() == Some("Song 2")
+    });
+    wait("mirror on song 2", || {
+        pc_ctl.state().as_ref().and_then(title).as_deref() == Some("Song 2")
+            && pc_ctl.queue().len() == 4
+    });
+    pc_ctl.command(PlayerCommand::Previous).unwrap();
+    wait("computer on song 1", || {
+        title(&pc.player().snapshot()).as_deref() == Some("Song 1")
+    });
+    wait("mirror position restarted", || {
+        pc_ctl.position_ms() < 3_000
+            && pc_ctl.state().as_ref().and_then(title).as_deref() == Some("Song 1")
+    });
+    assert_eq!(
+        pc.player().queue_items().len(),
+        4,
+        "computer's queue intact"
+    );
+
+    // Non-blocking sends: a seek-bar drag from several threads arrives in
+    // order (last seek wins) and shows in the mirror before the answer.
+    let pc_ctl = Arc::new(pc_ctl);
+    pc_ctl.send(
+        PlayerCommand::Seek {
+            position_ms: Some(25_000),
+            delta_ms: None,
+        },
+        None,
+    );
+    assert!(
+        (24_500..26_000).contains(&pc_ctl.position_ms()),
+        "optimistic: {}",
+        pc_ctl.position_ms()
+    );
+    for s in 1..=30u64 {
+        pc_ctl.send(
+            PlayerCommand::Seek {
+                position_ms: Some(s * 500),
+                delta_ms: None,
+            },
+            None,
+        );
+    }
+    wait("computer at the last seek (15 s)", || {
+        (14_500..17_500).contains(&pc.player().position_ms())
+    });
+    let skips: Vec<_> = (0..2)
+        .map(|_| {
+            let c = pc_ctl.clone();
+            std::thread::spawn(move || c.send(PlayerCommand::Next, None))
+        })
+        .collect();
+    for t in skips {
+        t.join().unwrap();
+    }
+    wait("two skips from two threads", || {
+        title(&pc.player().snapshot()).as_deref() == Some("Song 3")
+    });
+    let pc_ctl = Arc::try_unwrap(pc_ctl).unwrap();
+
+    // The phone's own queue and playback were never touched.
+    let uids = |q: &[tonearm_app::QueueItem]| q.iter().map(|i| i.uid.clone()).collect::<Vec<_>>();
+    assert_eq!(uids(&phone.player().queue_items()), uids(&phone_queue));
+    let now = phone.player().snapshot();
+    assert_eq!(now.playback, Playback::Paused);
+    assert_eq!(title(&now), title(&phone_state));
+
+    drop(pc_ctl);
+    rpc.shutdown();
+    rphone.shutdown();
+    pc.shutdown();
+    phone.shutdown();
+}

@@ -117,7 +117,41 @@ class PlayerCallbacks(
     val openDevices: () -> Unit = {},
     val setSleep: (SleepTimer.Mode) -> Unit = {},
     val saveQueue: (String) -> Unit = {},
+    /** Moves the controlled device's playback to this phone. */
+    val playHere: () -> Unit = {},
+    /** Stops controlling the other device; the phone's own player is shown again. */
+    val stopControlling: () -> Unit = {},
 )
+
+/**
+ * Shown above the mini player while another device is controlled: the queue
+ * and playback on screen belong to that device, not to this phone.
+ */
+@Composable
+fun ControllingBar(device: String, cb: PlayerCallbacks, modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        shape = RoundedCornerShape(Radius.lg),
+        modifier = modifier.fillMaxWidth().padding(horizontal = Space.sm).semantics(mergeDescendants = false) {
+            contentDescription = "Controlling $device. Playback and queue shown are on $device."
+        },
+    ) {
+        Row(
+            Modifier.padding(start = Space.lg, end = Space.xs).heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(TIcons.Devices, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(Space.sm))
+            Text(
+                "Controlling $device", style = MaterialTheme.typography.labelLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = cb.playHere) { Text("Play here") }
+            TextButton(onClick = cb.stopControlling) { Text("Disconnect") }
+        }
+    }
+}
 
 private fun repeatNext(r: RepeatMode) = when (r) {
     RepeatMode.OFF -> RepeatMode.ALL

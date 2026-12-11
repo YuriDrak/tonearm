@@ -411,16 +411,10 @@ impl Core {
                 .app
                 .play_tracks(&tracks, start as usize)
                 .map_err(failed),
+            // Large lists go in chunks (PROTOCOL.md §9, queue.replace).
             Some(t) => {
                 let items = self.app.items_for(&tracks).map_err(failed)?;
-                t.command(PlayerCommand::QueueReplace {
-                    items,
-                    start_index: start as usize,
-                    position_ms: 0,
-                    play: true,
-                })
-                .map(|_| ())
-                .map_err(failed)
+                t.load(items, start as usize, 0, true).map_err(failed)
             }
         }
     }
@@ -448,64 +442,47 @@ impl Core {
         }
     }
 
+    /// A command for the device the UI controls: this one, or the device
+    /// picked with `control_device`. Remote commands are queued in order and
+    /// never block (the UI calls this on the main thread).
     pub fn command(&self, command: Command) -> Result<(), CoreError> {
-        let repeat = |m| match m {
-            RepeatMode::Off => Repeat::Off,
-            RepeatMode::All => Repeat::All,
-            RepeatMode::One => Repeat::One,
-        };
-        let c = match command {
-            Command::Play => PlayerCommand::Play,
-            Command::Pause => PlayerCommand::Pause,
-            Command::Toggle => PlayerCommand::Toggle,
-            Command::Stop => PlayerCommand::Stop,
-            Command::Next => PlayerCommand::Next,
-            Command::Previous => PlayerCommand::Previous,
-            Command::Seek { position_ms } => PlayerCommand::Seek {
-                position_ms: Some(position_ms),
-                delta_ms: None,
-            },
-            Command::SetVolume { volume } => PlayerCommand::SetVolume {
-                volume: Some(volume),
-                delta: None,
-            },
-            Command::SetShuffle { on } => PlayerCommand::SetShuffle(on),
-            Command::SetRepeat { mode } => PlayerCommand::SetRepeat(repeat(mode)),
-            Command::Jump { uid } => PlayerCommand::Jump { uid },
-            Command::Remove { uid } => PlayerCommand::QueueRemove {
-                uids: vec![uid],
-                if_version: None,
-            },
-            Command::Start { index, position_ms } => PlayerCommand::Start {
-                index: index as usize,
-                position_ms,
-            },
-            Command::Move { uid, to } => PlayerCommand::QueueMove {
-                uid,
-                to: to as usize,
-                if_version: None,
-            },
-        };
         match self.target() {
-            None => self
-                .app
-                .player()
-                .command(c)
-                .map(|_| ())
-                .map_err(|e| failed(e.message)),
-            // Remote commands go over the network: never block the caller (the
-            // media session calls this on the main thread).
+            None => self.local_command(command),
             Some(t) => {
-                std::thread::spawn(move || {
-                    if let Err(e) = t.command(c) {
-                        tracing::warn!(error = %e, "remote command failed");
-                    }
-                });
+                t.send(player_command(command), None);
                 Ok(())
             }
         }
     }
 
+    /// A command for **this device's own player**, whatever the UI controls.
+    /// The media session, audio focus and "becoming noisy" use this: a phone
+    /// call must pause the phone, never the computer it is controlling.
+    pub fn local_command(&self, command: Command) -> Result<(), CoreError> {
+        self.app
+            .player()
+            .command(player_command(command))
+            .map(|_| ())
+            .map_err(|e| failed(e.message))
+    }
+
+    /// This device's own playback (see `local_command`).
+    pub fn local_now_playing(&self) -> NowPlaying {
+        now_playing_of(
+            &self.app.player().snapshot(),
+            self.app.player().position_ms(),
+        )
+    }
+
+    /// This device's own queue (see `local_command`).
+    pub fn local_queue(&self) -> Vec<QueueEntry> {
+        queue_entries(
+            self.app.player().snapshot().current.map(|c| c.index),
+            self.app.player().queue_items(),
+        )
+    }
+
+    /// Playback of the device the UI controls (this one by default).
     pub fn now_playing(&self) -> NowPlaying {
         match self.target() {
             Some(t) => now_playing_of(&t.state().unwrap_or_default(), t.position_ms()),
@@ -516,28 +493,15 @@ impl Core {
         }
     }
 
+    /// Queue of the device the UI controls: it belongs to that device.
     pub fn queue(&self) -> Vec<QueueEntry> {
-        let (cur, items) = match self.target() {
-            Some(t) => (
+        match self.target() {
+            Some(t) => queue_entries(
                 t.state().and_then(|s| s.current.map(|c| c.index)),
                 t.queue(),
             ),
-            None => (
-                self.app.player().snapshot().current.map(|c| c.index),
-                self.app.player().queue_items(),
-            ),
-        };
-        items
-            .into_iter()
-            .enumerate()
-            .map(|(i, q)| QueueEntry {
-                uid: q.uid,
-                title: q.meta.title,
-                artist: q.meta.artist.unwrap_or_default(),
-                duration_ms: q.meta.duration_ms.unwrap_or(0),
-                current: Some(i) == cur,
-            })
-            .collect()
+            None => self.local_queue(),
+        }
     }
 
     // ---- artwork ------------------------------------------------------------
@@ -554,6 +518,13 @@ impl Core {
     /// became readable).
     pub fn retry_missing_art(&self) {
         self.app.retry_missing_art();
+    }
+
+    /// Cover of what this device itself is playing (media session).
+    pub fn local_art(&self, size: u32) -> Option<String> {
+        self.app
+            .current_art(size)
+            .map(|p| p.to_string_lossy().into_owned())
     }
 
     /// Cover of what is playing on the controlled device (this one by default).
@@ -826,6 +797,63 @@ impl Core {
             .map(|id| self.app.library().get_track(TrackId(*id)).map_err(failed))
             .collect()
     }
+}
+
+fn player_command(command: Command) -> PlayerCommand {
+    let repeat = |m| match m {
+        RepeatMode::Off => Repeat::Off,
+        RepeatMode::All => Repeat::All,
+        RepeatMode::One => Repeat::One,
+    };
+    match command {
+        Command::Play => PlayerCommand::Play,
+        Command::Pause => PlayerCommand::Pause,
+        Command::Toggle => PlayerCommand::Toggle,
+        Command::Stop => PlayerCommand::Stop,
+        Command::Next => PlayerCommand::Next,
+        Command::Previous => PlayerCommand::Previous,
+        Command::Seek { position_ms } => PlayerCommand::Seek {
+            position_ms: Some(position_ms),
+            delta_ms: None,
+        },
+        Command::SetVolume { volume } => PlayerCommand::SetVolume {
+            volume: Some(volume),
+            delta: None,
+        },
+        Command::SetShuffle { on } => PlayerCommand::SetShuffle(on),
+        Command::SetRepeat { mode } => PlayerCommand::SetRepeat(repeat(mode)),
+        Command::Jump { uid } => PlayerCommand::Jump { uid },
+        Command::Remove { uid } => PlayerCommand::QueueRemove {
+            uids: vec![uid],
+            if_version: None,
+        },
+        Command::Start { index, position_ms } => PlayerCommand::Start {
+            index: index as usize,
+            position_ms,
+        },
+        Command::Move { uid, to } => PlayerCommand::QueueMove {
+            uid,
+            to: to as usize,
+            if_version: None,
+        },
+    }
+}
+
+fn queue_entries(
+    cur: Option<usize>,
+    items: Vec<tonearm_remote::model::QueueItem>,
+) -> Vec<QueueEntry> {
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, q)| QueueEntry {
+            uid: q.uid,
+            title: q.meta.title,
+            artist: q.meta.artist.unwrap_or_default(),
+            duration_ms: q.meta.duration_ms.unwrap_or(0),
+            current: Some(i) == cur,
+        })
+        .collect()
 }
 
 fn now_playing_of(s: &PlayerState, position_ms: u64) -> NowPlaying {

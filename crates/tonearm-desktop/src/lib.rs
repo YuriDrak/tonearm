@@ -651,7 +651,8 @@ fn apply_position(st: &State, w: &AppWindow) {
 }
 
 /// Runs a player command on the device the UI controls. Remote commands go
-/// over the network, so they run off the UI thread.
+/// through the controlled device's ordered outbox (never blocking the UI);
+/// that device owns its queue, this one only asks.
 fn command(st: &Arc<State>, w: &AppWindow, c: PlayerCommand) {
     match st.target() {
         None => {
@@ -659,15 +660,29 @@ fn command(st: &Arc<State>, w: &AppWindow, c: PlayerCommand) {
                 w.set_status(e.message.into());
             }
         }
-        Some(t) => background(
-            &w.as_weak(),
-            move || t.command(c).map(|_| ()),
-            |w, r| {
-                if let Err(e) = r {
-                    w.set_status(format!("Remote: {e}").into());
-                }
-            },
-        ),
+        Some(t) if INLINE.load(Ordering::SeqCst) => {
+            if let Err(e) = t.command(c) {
+                w.set_status(format!("Remote: {e}").into());
+            }
+        }
+        Some(t) => {
+            let ui = w.as_weak();
+            t.send(
+                c,
+                Some(Box::new(move |r| {
+                    if let Err(e) = r {
+                        let msg = format!("Remote: {e}");
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = ui.upgrade() {
+                                w.set_status(msg.into());
+                            }
+                        });
+                    }
+                })),
+            );
+            // Show the optimistic seek / volume at once.
+            apply_position(st, w);
+        }
     }
 }
 
@@ -679,15 +694,16 @@ fn play_tracks(st: &Arc<State>, w: &AppWindow, tracks: &[Track], start: usize) {
         }
         return;
     }
+    let Some(t) = st.target() else { return };
+    // Large lists go in chunks (PROTOCOL.md §9, queue.replace).
     match st.core.items_for(tracks) {
-        Ok(items) => command(
-            st,
-            w,
-            PlayerCommand::QueueReplace {
-                items,
-                start_index: start,
-                position_ms: 0,
-                play: true,
+        Ok(items) => background(
+            &w.as_weak(),
+            move || t.load(items, start, 0, true),
+            |w, r| {
+                if let Err(e) = r {
+                    w.set_status(format!("Remote: {e}").into());
+                }
             },
         ),
         Err(e) => w.set_status(e.to_string().into()),
@@ -1026,12 +1042,35 @@ fn wire(st: &Arc<State>, w: &AppWindow) {
         if tracks.is_empty() {
             return;
         }
-        command(st, &w, PlayerCommand::SetShuffle(false));
         let start = if shuffle {
             (tonearm_remote::now_ms() as usize) % tracks.len()
         } else {
             0
         };
+        if let Some(t) = st.target() {
+            // One ordered sequence on the controlled device.
+            match st.core.items_for(&tracks) {
+                Ok(items) => background(
+                    &ui,
+                    move || {
+                        t.command(PlayerCommand::SetShuffle(false))?;
+                        t.load(items, start, 0, true)?;
+                        if shuffle {
+                            t.command(PlayerCommand::SetShuffle(true))?;
+                        }
+                        Ok::<_, tonearm_app::remote::RemoteServiceError>(())
+                    },
+                    |w, r| {
+                        if let Err(e) = r {
+                            w.set_status(format!("Remote: {e}").into());
+                        }
+                    },
+                ),
+                Err(e) => w.set_status(e.to_string().into()),
+            }
+            return;
+        }
+        command(st, &w, PlayerCommand::SetShuffle(false));
         play_tracks(st, &w, &tracks, start);
         if shuffle {
             command(st, &w, PlayerCommand::SetShuffle(true));

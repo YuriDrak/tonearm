@@ -19,6 +19,12 @@ import uniffi.tonearm_ffi.RepeatMode
  * A Media3 player that does not decode anything: its state comes from the
  * Rust player and its commands go back to it. This gives the app Media3's
  * session, notification, lock screen, Bluetooth and headset controls.
+ *
+ * It always represents **this phone's own player** (`local*` calls), never a
+ * device the app is remote-controlling: the queue belongs to the device that
+ * plays it, so headset buttons, the lock screen and the notification act on
+ * the phone's playback. Remote control happens in the app's UI, which shows
+ * which device it controls.
  */
 @UnstableApi
 class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(looper) {
@@ -32,7 +38,7 @@ class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(loop
         if (currentUid == artFor) return
         artFor = currentUid
         artWorker.execute {
-            val path = runCatching { core.currentArt(600u) }.getOrNull()
+            val path = runCatching { core.localArt(600u) }.getOrNull()
             val uri = path?.let { android.net.Uri.fromFile(java.io.File(it)) }
             if (uri != artUri) {
                 artUri = uri
@@ -45,9 +51,8 @@ class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(loop
     var focus: AudioFocus? = null
 
     private fun changed() {
-        val playing = runCatching { core.nowPlaying().playing }.getOrDefault(false)
-        val local = runCatching { core.controlling() == null }.getOrDefault(true)
-        focus?.update(playing, local)
+        val playing = runCatching { core.localNowPlaying().playing }.getOrDefault(false)
+        focus?.update(playing)
         invalidateState()
     }
 
@@ -78,8 +83,8 @@ class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(loop
         .build()
 
     override fun getState(): State {
-        val np = core.nowPlaying()
-        val queue = core.queue()
+        val np = core.localNowPlaying()
+        val queue = core.localQueue()
         refreshArt(queue.firstOrNull { it.current }?.uid)
         val playlist = queue.map { q ->
             val meta = MediaMetadata.Builder().setTitle(q.title).setArtist(q.artist)
@@ -120,7 +125,7 @@ class CorePlayer(private val core: Core, looper: Looper) : SimpleBasePlayer(loop
     }
 
     private fun run(c: Command): ListenableFuture<*> {
-        runCatching { core.command(c) }
+        runCatching { core.localCommand(c) }
         return Futures.immediateVoidFuture()
     }
 
