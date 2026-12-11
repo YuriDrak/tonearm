@@ -66,5 +66,18 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      # Static hub-only daemon for ARM boards (docs/pi-hub.md).
+      # Static hub-only daemon for ARM boards (docs/self-hosting.md).
       - run: cargo build --release --locked -p tonearmd --no-default-features --target aarch64-unknown-linux-musl
+
+  hub-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The self-hosting image (docs/self-hosting.md): build it, start it and
+      # ask it for a pairing code through the control socket.
+      - run: docker build -f packaging/docker/Dockerfile -t tonearmd:ci .
+      - run: docker run -d --name hub --network host -e TONEARMD_DISCOVERY=0 tonearmd:ci
+      - run: sleep 2 && docker exec hub /tonearmd status
+      - run: docker exec hub /tonearmd pair | grep -q "Pairing code"
+      - if: always()
+        run: docker logs hub || true

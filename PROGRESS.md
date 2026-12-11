@@ -38,7 +38,7 @@ Owner's brief, 2026-12-10. Phase 2 (Android), 3 (Android Auto) and 4 (Windows) d
 
 ### Waiting on the owner
 
-1. ~~**D6** Run the hub on the Orange Pi~~ done 2026-12-10 (user service, see docs/pi-hub.md). Still open: `--player` on the board.
+1. ~~**D6** Run the hub on the Orange Pi~~ done 2026-12-10 (user service, see docs/self-hosting.md). Still open: `--player` on the board.
 2. **D7** Two-machine run: desktop ↔ another desktop or the Pi, directly and through the hub (Devices page).
 3. `sudo apt install libfontconfig-dev` removes the local pkg-config shim (see Blockers).
 
@@ -309,6 +309,9 @@ Done features so far: the remote protocol (R1–R7), the hub extension (R11) and
 | R9 | Headless Linux player (`tonearmd`) | 11 | partial | Hub always, player with `--player`; static aarch64 hub build. `--player` checked on the desktop (2026-12-11, `hub-check handoff`): direct pairing, session 53 ms, playing 100 ms after the handoff, next applied. Not yet run on the board (needs a native build with ALSA) |
 | R10 | Android: remote server in the playback service | 11 | not started | |
 | R11 | Hub: registry, state cache, end-to-end relay (PROTOCOL.md §16) | 11 | done | `tonearm-remote::hub` + `relay`; three-instance localhost test (pair, register, relay control, state cache, offline, forget). Re-verified live on the Pi 2026-12-11 (session 85 ms, commands 4–49 ms). Fixed then: registry addresses were the bind address `0.0.0.0` (hub now uses the uplink's IP, §16.4a); new `hub.forget` to remove devices (and to leave); hub redeployed |
+| R13 | Queue ownership and ordered remote commands | 11 | done | The queue belongs to the device that plays it. `RemoteControl` sends through one ordered outbox (pending absolute seeks/volume collapse, optimistic seek in the mirror, resync on failure); bindings split `local_*` (media session, audio focus, becoming noisy) from the controlled view; Android Controlling bar (Play here, Disconnect); chunked `queue.replace` when playing on a remote device. Tests: seek ±, next/previous, multi-thread bursts, controller's own queue untouched, local commands never reach the controlled device. Real-network reordering is fixed by construction, not reproduced live |
+| R14 | Share servers between the owner's devices (PROTOCOL.md §17) | 11 | done | `sources.share` over the encrypted session (direct or relayed): Navidrome/Jellyfin settings + credential; receiver stores, syncs, then streams directly and resolves handed-over queues; no duplicates. Desktop and Android "Share my servers". Test with a fake Navidrome present on the phone only |
+| R15 | Hub self-hosting | 11 | done | `tonearmd pair / devices / forget / status` over a private control socket (0600), pairing text with the address to enter, env configuration (`TONEARMD_*`), Docker image (`scratch`, UID 10001) + compose, CI job building and smoke-testing the image, `docs/self-hosting.md` (replaces pi-hub.md). Checked locally with the static x86-64 musl build; the Docker image itself is only built by CI (no Docker here) |
 | R12 | Handoff between devices with different sources | 11 | done | Items carry ISRC and MusicBrainz IDs; a target without the item's source plays the same recording from its own library (ID, then title + artist + length ±3 s); test in `tonearm-app/tests/sources.rs` |
 
 ---
@@ -342,6 +345,8 @@ Done features so far: the remote protocol (R1–R7), the hub extension (R11) and
 | DU.5 | Persistence and art colour | done | `desktop-ui.json` (scheme, reduce motion, text size, album order); accent from the cover with 4.5:1 contrast (unit-tested over all hues) |
 | DU.6 | Checks | done | UI smoke + remote tests extended; `snapshot` renders 24 screens (light, dark, narrow, 200 % text); screenshots in `docs/screenshots/desktop/`. Windows build not tried (phase 4) |
 
+| 11c — Remote ownership, sharing, hub release | 2026-12-11 | R13–R15; first-launch streaming fix (read-ahead + playback priority: first 512 KB behind 8 cover downloads at 400 KB/s 5.3 s → 1.9 s); desktop graphic EQ redesign; `play-check` diagnostics example |
+
 ## Known limitations (tracked)
 
 | Area | Limitation | Plan |
@@ -350,6 +355,7 @@ Done features so far: the remote protocol (R1–R7), the hub extension (R11) and
 | Tags | MP4 files tagged in QuickTime `mdta` layout (e.g. FFmpeg `-movflags use_metadata_tags`) show no tags | Low priority; music taggers write iTunes `ilst` atoms, which are read |
 | Local sync | Changing tag options needs a full sync to apply to unchanged files | The settings UI will offer a full sync after such changes (slice 5) |
 | Local sync | Identity is the absolute path; moving the library folder re-adds tracks and loses user data | Path-independent identity (content hash or relative path per root) before the Android slice |
+| Playback | First-launch stalls on slow servers addressed by read-ahead and playback priority; not yet re-checked on the owner's phone (AAudio output path on Android not exercised by the tests) | Check on the phone with the owner's Navidrome |
 | Sources | Owner's Navidrome (Orange Pi, Docker) serves files at ~0.2-0.3 MB/s in total (disk 95 MB/s, SSH 3.2 MB/s), so first audio of a FLAC takes ~2.3 s; later tracks are prepared during playback | Owner: check the Docker port proxy / network path on the Pi. App: offer Opus transcoding for slow links in the source settings |
 | Android | The AAudio stream is opened at app start and runs (silence) while idle: battery cost | Open/close the output with playback (engine output lifecycle) |
 | Library | Ingest repeats album/artist lookups per track (≈160 µs/track release) | Batch-level cache when 100k-track budgets are measured |

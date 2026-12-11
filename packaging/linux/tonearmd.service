@@ -1,7 +1,7 @@
-# systemd unit for the home hub (Orange Pi / Raspberry Pi).
+# systemd unit for the home hub (any Linux server or board).
 # Install: copy the binary to /usr/local/bin/tonearmd, this file to
 # /etc/systemd/system/, then: systemctl enable --now tonearmd
-# Read the pairing code with: journalctl -u tonearmd | grep "Pairing code"
+# New pairing code for a device: sudo tonearmd pair   (docs/self-hosting.md)
 [Unit]
 Description=Tonearm home hub
 After=network-online.target sound.target

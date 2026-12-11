@@ -49,4 +49,4 @@ cargo build --release -p tonearmd --no-default-features \
 ```
 
 Package layout, the dependency graph and the reason for each crate choice are in
-`ARCHITECTURE.md` §4. Hub deployment is in `docs/pi-hub.md`.
+`ARCHITECTURE.md` §4. Hub deployment is in `docs/self-hosting.md`.

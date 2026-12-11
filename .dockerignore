@@ -1,0 +1,9 @@
+# Only the Rust workspace is needed to build the hub image.
+target/
+android/
+skills/
+docs/
+packaging/linux/
+*.flac
+*.apk
+.git/

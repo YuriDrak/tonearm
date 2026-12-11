@@ -1,0 +1,28 @@
+# Tonearm home hub with Docker Compose. From the repository root:
+#
+#   docker compose -f packaging/docker/compose.yaml up -d --build
+#   docker compose -f packaging/docker/compose.yaml exec tonearmd /tonearmd pair
+#
+# Host networking lets phones and computers find the hub on the LAN (mDNS)
+# and shows the right address in the pairing instructions. It needs Linux;
+# for Docker Desktop see docs/self-hosting.md.
+services:
+  tonearmd:
+    build:
+      context: ../..
+      dockerfile: packaging/docker/Dockerfile
+    image: tonearmd:local
+    container_name: tonearmd
+    network_mode: host
+    environment:
+      TONEARMD_NAME: "Home hub"
+      # TONEARMD_PORT: "47130"
+      # TONEARMD_ADDRESS: "hub.lan:47130"   # what devices should enter
+      # TONEARMD_DISCOVERY: "0"            # no mDNS advertisement
+      RUST_LOG: info
+    volumes:
+      - tonearmd-data:/data
+    restart: unless-stopped
+
+volumes:
+  tonearmd-data:

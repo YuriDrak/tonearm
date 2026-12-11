@@ -197,7 +197,7 @@ impl<B: PlayerBackend> HubBackend<B> {
 
     /// Unpairs a device at the hub (a controller removing it, or the device
     /// leaving): drops its pin and registry entry and closes its sessions.
-    fn forget(&self, id: &DeviceId) {
+    pub fn forget(&self, id: &DeviceId) {
         self.peers.remove(id);
         self.registry.lock().unwrap().remove(id);
         let _ = self.events.send(BackendEvent::Revoked(id.clone()));

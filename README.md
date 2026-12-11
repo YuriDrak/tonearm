@@ -93,15 +93,16 @@ Studio for IDE builds.
 
 ### Hub
 
-A static binary for ARM64 boards (Orange Pi, Raspberry Pi), no cross C toolchain needed:
+The optional home hub (`tonearmd`) runs on any Linux box (Raspberry Pi, NAS, VPS), with Docker
+or as a static binary:
 
 ```bash
-rustup target add aarch64-unknown-linux-musl
-cargo build --release -p tonearmd --no-default-features \
-  --target aarch64-unknown-linux-musl
+docker compose -f packaging/docker/compose.yaml up -d --build
+docker compose -f packaging/docker/compose.yaml exec tonearmd /tonearmd pair
 ```
 
-See [docs/pi-hub.md](docs/pi-hub.md) and `packaging/linux/tonearmd.service`.
+`tonearmd pair` prints a pairing code and the address to enter on your devices. Installation,
+systemd, configuration and security are covered in **[docs/self-hosting.md](docs/self-hosting.md)**.
 
 ## Tests
 

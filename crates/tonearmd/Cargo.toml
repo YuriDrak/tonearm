@@ -17,7 +17,7 @@ player = ["dep:tonearm-app", "dep:tonearm-playback"]
 tonearm-remote = { path = "../tonearm-remote" }
 tonearm-app = { path = "../tonearm-app", optional = true }
 tonearm-playback = { path = "../tonearm-playback", optional = true }
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "time"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "signal", "time", "net", "io-util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
